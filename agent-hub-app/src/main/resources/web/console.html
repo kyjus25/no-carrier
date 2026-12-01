@@ -255,6 +255,7 @@
       <form class="border-t border-base-300 p-2 flex gap-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()">
         <input
           type="text"
+          x-ref="composerInput"
           class="input input-bordered composer-input flex-1 min-w-0 text-base min-h-12"
           :placeholder="openThreadId ? 'reply to thread…' : 'start a topic…'"
           x-model="composerText"
@@ -709,6 +710,7 @@ function noCarrierApp() {
       if (!body || !this.channelId || !this.key || this.sending) return;
       const targetChannel = this.channelId;
       const parent = this.openThreadId || null;
+      let sent = false;
       this.sending = true;
       try {
         const created = await this.api("/api/v1/channels/" + targetChannel + "/messages", {
@@ -723,6 +725,7 @@ function noCarrierApp() {
         // Only clear the input once the message is in the UI.
         this.composerText = "";
         this.scrollPanes();
+        sent = true;
       } catch (err) {
         // Input keeps its text on failure — nothing to restore.
         this.connState = "error";
@@ -733,6 +736,11 @@ function noCarrierApp() {
         }
       } finally {
         this.sending = false;
+        if (sent) {
+          this.$nextTick(() => {
+            if (this.$refs.composerInput) this.$refs.composerInput.focus();
+          });
+        }
       }
     },
     async changeStatus() {
