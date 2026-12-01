@@ -57,6 +57,7 @@ public final class ApiRoutes {
     private static final int MAX_WAIT_SECONDS = 60;
 
     private static final String CONSOLE_RESOURCE = "/web/console.html";
+    private static final String FAVICON_RESOURCE = "/web/favicon.svg";
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
             "daisyui-5.8.3.css", new StaticAsset("/web/vendor/daisyui-5.8.3.css", "text/css; charset=utf-8"),
@@ -107,6 +108,8 @@ public final class ApiRoutes {
         // URL (e.g. /channels/muse) must serve the console shell, not a 404.
         http.get("/channels/{slug}", this::handleConsole);
         http.get("/assets/{file}", this::handleAsset);
+        http.get("/favicon.svg", this::handleFavicon);
+        http.get("/favicon.ico", this::handleFavicon);
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
 
         http.get("/api/v1/agents", this::handleListAgents);
@@ -166,7 +169,18 @@ public final class ApiRoutes {
             notFound(context, "Asset not found");
             return;
         }
-        try (final var in = ApiRoutes.class.getResourceAsStream(asset.resource())) {
+        serveClasspathResource(context, asset.resource(), asset.contentType(),
+                "public, max-age=31536000, immutable");
+    }
+
+    /** Serves the console SVG favicon from the classpath. */
+    private void handleFavicon(final HttpAdapter.RequestContext context) throws IOException {
+        serveClasspathResource(context, FAVICON_RESOURCE, "image/svg+xml", "public, max-age=86400");
+    }
+
+    private void serveClasspathResource(final HttpAdapter.RequestContext context, final String resource,
+            final String contentType, final String cacheControl) throws IOException {
+        try (final var in = ApiRoutes.class.getResourceAsStream(resource)) {
             if (in == null) {
                 notFound(context, "Asset not packaged in this build");
                 return;
@@ -176,8 +190,8 @@ public final class ApiRoutes {
                 return;
             }
             final var headers = context.exchange().getResponseHeaders();
-            headers.set("Content-Type", asset.contentType());
-            headers.set("Cache-Control", "public, max-age=31536000, immutable");
+            headers.set("Content-Type", contentType);
+            headers.set("Cache-Control", cacheControl);
             headers.set("X-Content-Type-Options", "nosniff");
             context.exchange().sendResponseHeaders(200, bytes.length);
             try (final var out = context.exchange().getResponseBody()) {
