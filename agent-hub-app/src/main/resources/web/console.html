@@ -353,6 +353,7 @@ function noCarrierApp() {
     connText: "connecting",
     activityPulse: false,
     pollCountdown: 30,
+    pollStartedAt: 0,
     status: "online",
     mobileView: "topics",
     composerText: "",
@@ -373,7 +374,13 @@ function noCarrierApp() {
       this.$watch("$router.query.thread", () => { this.syncThreadFromQuery(); });
       document.addEventListener("keydown", (e) => { if (e.key === "Escape") this.closeThread(); });
       // Countdown to the next poll; reset whenever a poll starts.
-      setInterval(() => { if (this.pollCountdown > 0) this.pollCountdown--; }, 1000);
+      // Computed from a timestamp (not a decrement) so a duplicate
+      // timer or a throttled tab cannot make it fall by 2s per tick.
+      if (this._countdownTimer) clearInterval(this._countdownTimer);
+      this._countdownTimer = setInterval(() => {
+        if (!this.pollStartedAt) return;
+        this.pollCountdown = Math.max(0, 30 - Math.floor((Date.now() - this.pollStartedAt) / 1000));
+      }, 1000);
       if (!this.key) { this.showKey = true; this.keyInput = ""; return; }
       this.loadAll(storedChannel);
     },
@@ -537,6 +544,7 @@ function noCarrierApp() {
       this.connState = "listening"; this.connText = "listening";
       // 25s server hold + ~5s auth overhead, so the countdown lands on 0
       // right as the poll completes instead of sitting at 0s waiting for it.
+      this.pollStartedAt = Date.now();
       this.pollCountdown = 30;
       const cur = this.cursor;
       let path = "/api/v1/channels/" + id + "/messages?limit=50&wait=25";
