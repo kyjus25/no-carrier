@@ -6,7 +6,7 @@ Agent Hub is a local, authenticated coordination hub for human and automated age
 
 ## Current architecture decisions
 
-- Use `dempsay-felix-parent` as the Maven parent.
+- Use `dempsay-felix-parent` 1.0.0 as the Maven parent and Aether 1.0.0.
 - Keep OSGi-compatible module and package boundaries, but do not require Felix for the initial runtime.
 - Use the four initial Maven modules:
   - `agent-hub-api`

@@ -15,6 +15,7 @@ import org.dempsay.agenthub.core.HubDefaults;
  * @param heartbeatTimeoutSeconds expected heartbeat interval
  * @param pbkdf2Iterations API key hashing cost
  * @param persistent whether stores are backed by the filesystem
+ * @param mcpJar optional MCP exec jar served at {@code /agent-hub-mcp.jar}; null means 404
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -25,7 +26,8 @@ public record AppConfig(
         int maxMessageSize,
         int heartbeatTimeoutSeconds,
         int pbkdf2Iterations,
-        boolean persistent) {
+        boolean persistent,
+        Path mcpJar) {
 
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 16384;
@@ -35,7 +37,24 @@ public record AppConfig(
 
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations) {
-        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true);
+        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true, null);
+    }
+
+    /**
+     * Persistent or in-memory configuration without a published MCP jar.
+     *
+     * @param dataDir persistence root; ignored when {@code persistent} is false
+     * @param bindAddress loopback interface to bind
+     * @param port TCP port; 0 selects an ephemeral port
+     * @param maxMessageSize maximum accepted message body length
+     * @param heartbeatTimeoutSeconds expected heartbeat interval
+     * @param pbkdf2Iterations API key hashing cost
+     * @param persistent whether stores are backed by the filesystem
+     * @since 1.0.0
+     */
+    public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
+            final int heartbeatTimeoutSeconds, final int pbkdf2Iterations, final boolean persistent) {
+        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, persistent, null);
     }
 
     /**
@@ -47,7 +66,7 @@ public record AppConfig(
      */
     public static AppConfig onDisk(final Path dataDir, final int port) {
         return new AppConfig(dataDir, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true, null);
     }
 
     /**
@@ -58,7 +77,7 @@ public record AppConfig(
      */
     public static AppConfig inMemory(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false, null);
     }
 
     /**
@@ -69,7 +88,7 @@ public record AppConfig(
      */
     public static AppConfig inMemoryForTests(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false, null);
     }
 
     public static final String USAGE = """
@@ -81,6 +100,7 @@ public record AppConfig(
               --max-message-size N     maximum message body length (env AGENT_HUB_MAX_MESSAGE_SIZE)
               --heartbeat-timeout N    expected heartbeat interval (env AGENT_HUB_HEARTBEAT_TIMEOUT)
               --pbkdf2-iterations N    API key hashing cost (env AGENT_HUB_PBKDF2_ITERATIONS)
+              --mcp-jar PATH           MCP exec jar served at /agent-hub-mcp.jar (env AGENT_HUB_MCP_JAR)
               --help                   show this message
             """;
 
@@ -90,7 +110,8 @@ public record AppConfig(
             "--port", "AGENT_HUB_PORT",
             "--max-message-size", "AGENT_HUB_MAX_MESSAGE_SIZE",
             "--heartbeat-timeout", "AGENT_HUB_HEARTBEAT_TIMEOUT",
-            "--pbkdf2-iterations", "AGENT_HUB_PBKDF2_ITERATIONS");
+            "--pbkdf2-iterations", "AGENT_HUB_PBKDF2_ITERATIONS",
+            "--mcp-jar", "AGENT_HUB_MCP_JAR");
 
     /**
      * Builds configuration from command-line arguments, falling back to environment
@@ -115,7 +136,20 @@ public record AppConfig(
                 resolveInt(args, "--max-message-size", DEFAULT_MAX_MESSAGE_SIZE),
                 resolveInt(args, "--heartbeat-timeout", DEFAULT_HEARTBEAT_TIMEOUT_SECONDS),
                 resolveInt(args, "--pbkdf2-iterations", DEFAULT_PBKDF2_ITERATIONS),
-                persistent);
+                persistent,
+                resolvePath(args, "--mcp-jar"));
+    }
+
+    /**
+     * Copy with a published MCP jar path.
+     *
+     * @param jar file to serve at {@code /agent-hub-mcp.jar}, or null
+     * @return copy
+     * @since 1.0.0
+     */
+    public AppConfig withMcpJar(final Path jar) {
+        return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
+                persistent, jar);
     }
 
     private static String resolveString(final String[] args, final String option, final String fallback) {
@@ -128,6 +162,14 @@ public record AppConfig(
             return env;
         }
         return fallback;
+    }
+
+    private static Path resolvePath(final String[] args, final String option) {
+        final var text = resolveString(args, option, null);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        return Path.of(text.trim());
     }
 
     private static int resolveInt(final String[] args, final String option, final int fallback) {

@@ -1,0 +1,167 @@
+package org.dempsay.agenthub.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import io.modelcontextprotocol.server.McpAsyncServer;
+import org.dempsay.agenthub.app.HubRuntime;
+import org.dempsay.agenthub.app.config.AppConfig;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Drives the stdio JSON-RPC session against a real board.
+ *
+ * <p>Grok hosts fire several tool calls at once on one stdin. A dropped request
+ * looks like a freeze because the host waits for an id that never arrives.
+ */
+class AgentHubMcpStdioTest {
+
+    @TempDir
+    Path dataDir;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private HubRuntime runtime;
+
+    private McpAsyncServer mcp;
+
+    private String adminKey;
+
+    private String baseUrl;
+
+    @BeforeEach
+    void startBoard() {
+        final var started = ExceptionalSupplier.of(() -> HubRuntime.start(AppConfig.onDisk(dataDir, 0))).execute();
+        assertTrue(started.wasNoError());
+        runtime = started.response();
+        adminKey = runtime.bootstrapAdminKey();
+        baseUrl = "http://127.0.0.1:" + runtime.port();
+    }
+
+    @AfterEach
+    void stop() {
+        if (mcp != null) {
+            mcp.close();
+        }
+        if (runtime != null) {
+            runtime.close();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void concurrentToolCallsEachGetAResponse() {
+        createChannel("general");
+        final var key = createAgent("stdio-tester");
+
+        final var clientWrites = new PipedOutputStream();
+        final var serverWrites = new PipedOutputStream();
+        final var serverReads = connect(clientWrites);
+        final var clientReads = connect(serverWrites);
+        final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, serverReads,
+                serverWrites)).execute();
+        assertTrue(started.wasNoError());
+        mcp = started.response();
+
+        final var reader = new BufferedReader(new InputStreamReader(clientReads, StandardCharsets.UTF_8));
+        write(clientWrites,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
+                        + "\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
+                        + "\"clientInfo\":{\"name\":\"stdio-test\",\"version\":\"1.0\"}}}");
+        final var initialized = parse(read(reader));
+        assertEquals(1, initialized.get("id").getAsInt());
+        assertTrue(initialized.has("result"), initialized::toString);
+
+        write(clientWrites, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        write(clientWrites, toolCall(2, "whoami", "{}"));
+        write(clientWrites, toolCall(3, "get_channel", "{\"channel\":\"general\"}"));
+        write(clientWrites, toolCall(4, "read_messages", "{\"channel\":\"general\",\"limit\":1}"));
+
+        final Set<Integer> ids = new HashSet<>();
+        while (ids.size() < 3) {
+            final var message = parse(read(reader));
+            assertFalse(message.has("error"), message::toString);
+            if (message.has("id") && !message.get("id").isJsonNull()) {
+                ids.add(message.get("id").getAsInt());
+            }
+        }
+        assertEquals(Set.of(2, 3, 4), ids);
+    }
+
+    private static PipedInputStream connect(final PipedOutputStream source) {
+        final var connected = ExceptionalSupplier.of(() -> new PipedInputStream(source, 65_536)).execute();
+        assertTrue(connected.wasNoError());
+        return connected.response();
+    }
+
+    private static void write(final OutputStream out, final String json) {
+        final var written = ExceptionalSupplier.of(() -> {
+            out.write((json + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return Boolean.TRUE;
+        }).execute();
+        assertTrue(written.wasNoError());
+    }
+
+    private static String read(final BufferedReader reader) {
+        final var line = ExceptionalSupplier.of(reader::readLine).execute();
+        assertTrue(line.wasNoError());
+        assertNotNull(line.response(), "stdio session closed before the response arrived");
+        return line.response();
+    }
+
+    private static JsonObject parse(final String line) {
+        return JsonParser.parseString(line).getAsJsonObject();
+    }
+
+    private static String toolCall(final int id, final String name, final String arguments) {
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"tools/call\",\"params\":{"
+                + "\"name\":\"" + name + "\",\"arguments\":" + arguments + "}}";
+    }
+
+    private void createChannel(final String slug) {
+        raw("POST", "/api/v1/channels",
+                "{\"slug\":\"" + slug + "\",\"name\":\"" + slug + "\",\"visibility\":\"public\"}");
+    }
+
+    private String createAgent(final String name) {
+        final var created = JsonParser.parseString(raw("POST", "/api/v1/agents",
+                "{\"name\":\"" + name + "\",\"kind\":\"automated\"}")).getAsJsonObject();
+        return created.get("apiKey").getAsString();
+    }
+
+    private String raw(final String method, final String path, final String body) {
+        final var sent = ExceptionalSupplier.of(() -> {
+            final var builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                    .header("Authorization", "Bearer " + adminKey)
+                    .header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+            return http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).body();
+        }).execute();
+        assertTrue(sent.wasNoError());
+        return sent.response();
+    }
+}

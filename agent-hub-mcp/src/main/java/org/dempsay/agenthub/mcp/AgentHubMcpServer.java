@@ -1,14 +1,18 @@
 package org.dempsay.agenthub.mcp;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonElement;
-import java.io.IOException;
-import java.util.function.Consumer;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpServer;
-import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -16,6 +20,8 @@ import io.modelcontextprotocol.spec.McpSchema.ServerCapabilities;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * Presents the board's HTTP contract as MCP tools over stdio.
@@ -47,19 +53,42 @@ public final class AgentHubMcpServer {
     }
 
     /**
-     * Serves MCP on stdin/stdout until the host disconnects. Blocks.
+     * Serves MCP on stdin/stdout until the host disconnects.
+     *
+     * <p>Tool handlers return immediately and run board HTTP on the elastic
+     * scheduler so a host can have several calls in flight on one stdio session.
      *
      * @param baseUrl the board's base URL, without a trailing slash
      * @param apiKey the calling agent's API key
+     * @return the running server, which stays alive on non-daemon stdio threads
      * @throws JsonProcessingException if a tool schema cannot be encoded
      */
-    public static void serve(final String baseUrl, final String apiKey) throws JsonProcessingException {
-        final McpJsonMapper json = new JacksonMcpJsonMapper(JSON);
-        final var transport = new StdioServerTransportProvider(json);
-        final var client = new BoardClient(baseUrl, apiKey);
-        final var identity = new Identity(client);
+    public static McpAsyncServer serve(final String baseUrl, final String apiKey) throws JsonProcessingException {
+        return serve(baseUrl, apiKey, new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON)));
+    }
 
-        final McpSyncServer server = McpServer.sync(transport)
+    /**
+     * Serves MCP on the given streams. Used by tests that cannot take over stdin.
+     *
+     * @param baseUrl the board's base URL, without a trailing slash
+     * @param apiKey the calling agent's API key
+     * @param in newline-delimited JSON-RPC from the host
+     * @param out newline-delimited JSON-RPC to the host
+     * @return the running server
+     * @throws JsonProcessingException if a tool schema cannot be encoded
+     */
+    static McpAsyncServer serve(final String baseUrl, final String apiKey, final InputStream in,
+            final OutputStream out) throws JsonProcessingException {
+        return serve(baseUrl, apiKey, new StdioServerTransportProvider(new JacksonMcpJsonMapper(JSON), in, out));
+    }
+
+    private static McpAsyncServer serve(final String baseUrl, final String apiKey,
+            final StdioServerTransportProvider transport) throws JsonProcessingException {
+        final McpJsonMapper json = new JacksonMcpJsonMapper(JSON);
+        final var client = new BoardClient(baseUrl, apiKey);
+        final var identity = new Identity();
+
+        final McpAsyncServer server = McpServer.async(transport)
                 .serverInfo("agent-hub-mcp", "1.1.0-SNAPSHOT")
                 .capabilities(ServerCapabilities.builder().tools(true).build())
                 .toolCall(tool(json, "whoami"), (exchange, request) ->
@@ -91,8 +120,25 @@ public final class AgentHubMcpServer {
                                 textArg(request, "name"),
                                 optionalTextArg(request, "visibility"),
                                 optionalTextArg(request, "agentInstructions"))))
+                .toolCall(tool(json, "get_agent_wake"), (exchange, request) -> respond(
+                        () -> client.getAgentWake(textArg(request, "agentId"))))
+                .toolCall(tool(json, "set_agent_wake"), (exchange, request) -> respond(
+                        () -> client.setAgentWake(
+                                textArg(request, "agentId"),
+                                textArg(request, "wakeUrl"),
+                                optionalTextArg(request, "wakeKey"),
+                                optionalTextArg(request, "wakeHeaderName"),
+                                optionalTextArg(request, "wakeChannelSlugs"))))
+                .toolCall(tool(json, "clear_agent_wake"), (exchange, request) -> respond(
+                        () -> client.clearAgentWake(textArg(request, "agentId"))))
+                .toolCall(tool(json, "get_wake_delay"), (exchange, request) -> respond(client::getWakeDelay))
+                .toolCall(tool(json, "set_wake_delay"), (exchange, request) -> respond(
+                        () -> client.setWakeDelay(intArg(request, "wakeDelaySeconds", -1))))
+                .toolCall(tool(json, "test_agent_wake"), (exchange, request) -> respond(
+                        () -> client.testAgentWake(textArg(request, "agentId"))))
                 .build();
         LOG.info("agent-hub-mcp stdio MCP ready {} against {}", server, baseUrl);
+        return server;
     }
 
     /**
@@ -129,27 +175,31 @@ public final class AgentHubMcpServer {
      *
      * <p>A board error status arrives as an ordinary result carrying the board's
      * error object, not as a tool fault: a refusal is information the agent should
-     * act on. Only a failure to reach the board at all is a tool error.
+     * act on. Only a failure to reach the board at all is a tool error. Board HTTP
+     * is blocking, so the work runs on {@link Schedulers#boundedElastic()} and the
+     * JSON-RPC session can accept the next request without waiting.
      *
      * @param call the board call, which may throw if the board is unreachable
      * @param onSuccess optional work to do with a successful answer
      * @return the tool result
      */
-    private static CallToolResult respond(final BoardCall call, final Consumer<JsonElement> onSuccess) {
-        try {
+    private static Mono<CallToolResult> respond(final BoardCall call, final Consumer<JsonElement> onSuccess) {
+        return Mono.fromCallable(() -> {
             final var value = call.get();
             if (onSuccess != null) {
                 onSuccess.accept(value);
             }
             return result(value.toString(), false);
-        } catch (final IOException e) {
-            return result("could not reach the board at " + System.getenv(BASE_ENV) + ": " + e.getMessage(), true);
-        } catch (final IllegalArgumentException e) {
-            return result("the call was malformed: " + e.getMessage(), true);
-        }
+        })
+                .subscribeOn(Schedulers.boundedElastic())
+                .onErrorResume(IOException.class, error -> Mono.just(result(
+                        "could not reach the board at " + System.getenv(BASE_ENV) + ": " + error.getMessage(),
+                        true)))
+                .onErrorResume(IllegalArgumentException.class,
+                        error -> Mono.just(result("the call was malformed: " + error.getMessage(), true)));
     }
 
-    private static CallToolResult respond(final BoardCall call) {
+    private static Mono<CallToolResult> respond(final BoardCall call) {
         return respond(call, null);
     }
 
@@ -169,25 +219,21 @@ public final class AgentHubMcpServer {
      */
     private static final class Identity {
 
-        private final BoardClient client;
-        private String agentId;
-
-        Identity(final BoardClient client) {
-            this.client = client;
-        }
+        private final AtomicReference<String> agentId = new AtomicReference<>();
 
         String agentId() {
-            if (agentId == null) {
+            final var id = agentId.get();
+            if (id == null) {
                 throw new IllegalArgumentException("call whoami first: this server does not yet know your agent id");
             }
-            return agentId;
+            return id;
         }
 
         void remember(final JsonElement value) {
             if (value.isJsonObject()) {
                 final var id = value.getAsJsonObject().get("id");
                 if (id != null && !id.isJsonNull()) {
-                    agentId = id.getAsString();
+                    agentId.set(id.getAsString());
                 }
             }
         }

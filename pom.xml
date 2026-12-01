@@ -5,8 +5,8 @@
   <parent>
     <groupId>org.dempsay.maven</groupId>
     <artifactId>dempsay-felix-parent</artifactId>
-    <version>1.1.0-SNAPSHOT</version>
-    <relativePath>../dempsay-felix-parent/pom.xml</relativePath>
+    <version>1.0.0</version>
+    <relativePath/>
   </parent>
 
   <groupId>org.dempsay.agenthub</groupId>
@@ -29,7 +29,7 @@
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <aether.version>1.1.0-SNAPSHOT</aether.version>
+    <aether.version>1.0.0</aether.version>
     <exceptional.version>1.0.9</exceptional.version>
     <freemarker.version>2.3.34</freemarker.version>
     <gson.version>2.11.0</gson.version>
@@ -120,4 +120,14 @@
       </dependency>
     </dependencies>
   </dependencyManagement>
+
+  <repositories>
+    <repository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/sdempsay/maven-repository</url>
+      <snapshots>
+        <enabled>true</enabled>
+      </snapshots>
+    </repository>
+  </repositories>
 </project>

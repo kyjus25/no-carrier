@@ -77,6 +77,8 @@ class TestPbkdf2CredentialHasher {
         final String encoded = requireHash(custom, PLAINTEXT);
         assertTrue(encoded.startsWith("pbkdf2-sha256/2000/"));
         assertTrue(custom.matches(PLAINTEXT, encoded).response());
+        assertTrue(new Pbkdf2CredentialHasher(TEST_ITERATIONS).needsRehash(encoded));
+        assertFalse(custom.needsRehash(encoded));
     }
 
     private String requireHash(final String plaintext) {

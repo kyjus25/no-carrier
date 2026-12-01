@@ -10,6 +10,7 @@ import java.util.Optional;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
+import org.dempsay.agenthub.core.HubDefaults;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -23,9 +24,9 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  */
 public final class Pbkdf2CredentialHasher implements CredentialHashPort {
     /**
-     * Production iteration count (OWASP PBKDF2-HMAC-SHA256 recommendation).
+     * Production iteration count for new encodings. See {@link HubDefaults#DEFAULT_PBKDF2_ITERATIONS}.
      */
-    public static final int DEFAULT_ITERATIONS = 600_000;
+    public static final int DEFAULT_ITERATIONS = HubDefaults.DEFAULT_PBKDF2_ITERATIONS;
 
     private static final String ALGORITHM_ID = "pbkdf2-sha256";
 
@@ -107,6 +108,15 @@ public final class Pbkdf2CredentialHasher implements CredentialHashPort {
             final byte[] actual = pbkdf2(plaintextKey, parts.salt(), parts.iterations());
             return Boolean.valueOf(MessageDigest.isEqual(parts.hash(), actual));
         }).execute();
+    }
+
+    @Override
+    public boolean needsRehash(final String encodedHash) {
+        if (isBlank(encodedHash)) {
+            return false;
+        }
+        final Optional<EncodedParts> parsed = parse(encodedHash);
+        return parsed.isPresent() && parsed.get().iterations() != iterations;
     }
 
     private static byte[] pbkdf2(final String plaintextKey, final byte[] salt, final int roundCount)

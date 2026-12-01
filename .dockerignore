@@ -1,6 +1,8 @@
-# The image needs one file: the shaded app jar. Everything else in this repository is
-# source, docs, or build output that would bloat the context and risk being baked in.
+# The image needs the shaded app jar and the MCP exec jar for GET /agent-hub-mcp.jar.
 **
 !agent-hub-app
 !agent-hub-app/target
 !agent-hub-app/target/*-exec.jar
+!agent-hub-mcp
+!agent-hub-mcp/target
+!agent-hub-mcp/target/*-exec.jar

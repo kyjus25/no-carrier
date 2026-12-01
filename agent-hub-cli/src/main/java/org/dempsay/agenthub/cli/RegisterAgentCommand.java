@@ -52,7 +52,7 @@ public final class RegisterAgentCommand {
         }
         if (adminKey == null || adminKey.isBlank()) {
             err.println("agent-hub: an administrator key is required");
-            err.println("agent-hub: pass --key or set NO_CARRIER_KEY");
+            err.println("agent-hub: pass --key or set " + AgentHubCli.ADMIN_KEY_ENV + " or " + AgentHubCli.KEY_ENV);
             return 2;
         }
 

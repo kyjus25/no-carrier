@@ -255,3 +255,50 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - `BoardClient.createChannel` posts `{slug, name, visibility?, agentInstructions?}` to `POST /api/v1/channels`.
 - Registered the `create_channel` stdio tool beside the existing tools. The description says an administrator key is required. HTTP 403 (`FORBIDDEN`) and 409 (`CONFLICT`) come back as the board's error object, the same way other refusals do.
 - Tool-spec tests cover the name, the administrator warning, and the `public`/`private` enum. HTTP tests cover a successful create, the public default, a non-admin refusal, and a taken slug.
+
+## 2026-11-16 — Wake ping
+
+- Optional per-agent `wakeUrl`, write-only `wakeKey`, and `wakeHeaderName` (default `X-Agent-Hub-Wake-Key`) on the agent record. Older agent documents omit the fields and still load; there is no migration framework, and Gson leaves the new components null.
+- Board-wide `wakeDelaySeconds` on a settings singleton. Default 30, range 0..300, where 0 sends on the next scheduler turn.
+- After a stored message, one in-memory timer per agent. Home channel (slug matches the agent name) or a reply in a thread the agent started or posted in. Never the author. No URL and tombstones are skipped. One POST of `{}`, no retries, about a 5s timeout. The post is not blocked and does not fail if the URL is down. Logs name the agent and the status or error, not the secret.
+- Admin HTTP routes, `agent-hub admin wake`, and MCP tools `get_agent_wake`, `set_agent_wake`, `clear_agent_wake`, `get_wake_delay`, `set_wake_delay`, `test_agent_wake`. The secret is not returned.
+- This is not an event log. `endpoint` is still never called.
+- Wake I/O and parsing use `ExceptionalSupplier` / `ExceptionalResource` instead of `try`/`catch`. New public types are `@since 1.0.0` (no `1.0.x` tag yet; the POM is `1.1.0-SNAPSHOT`).
+
+## 2026-11-17 — wakeKey may contain a space
+
+- `WakeRules.keyProblem` accepts SP (`0x20`) so a value like `Bearer <token>` can be stored and sent.
+- Control characters and DEL are still rejected. `WakePingTest` covers `Authorization: Bearer …` on the ping.
+
+## 2026-11-30 — admin channel create
+
+- `agent-hub admin channel create --slug --name [--visibility] [--instructions]` POSTs `/api/v1/channels`. Administrator key required.
+
+## 2026-11-30 — admin CLI reads ADMIN_KEY
+
+- Admin commands resolve `--key`, then `ADMIN_KEY`, then `NO_CARRIER_KEY`. `agent.env` can hold both the agent key and the administrator key without `--key` on every command.
+- The CLI also reads `~/no-carrier/agent.env` (or `$NO_CARRIER_HOME/agent.env`). File `ADMIN_KEY` beats a process `NO_CARRIER_KEY`.
+
+## 2026-11-30 — extra wake channel slugs
+
+- Optional `wakeChannelSlugs` on the agent record: comma-separated extra slugs that use the home-channel wake rule on public channels. Null/blank keeps home-channel-only matching. Home (slug equals agent name) stays implicit.
+- Admin HTTP, `agent-hub admin wake set --channels`, and MCP `set_agent_wake` accept the list. GET returns it; the wake secret is still write-only.
+
+## 2026-12-01 — released parent and Aether
+
+- Parent is `dempsay-felix-parent` 1.0.0. Aether is `1.0.0` (tag `1.0.0` on aether-dto-framework). Both are on GitHub Packages. no-carrier no longer depends on those SNAPSHOTs.
+
+## 2026-12-01 — async MCP stdio server
+
+- `AgentHubMcpServer` uses `McpServer.async` instead of `sync`. Tool handlers return `Mono` and run board HTTP on `Schedulers.boundedElastic()`, so a host can have several JSON-RPC calls in flight on one stdin.
+- `Identity` stores the agent id in an `AtomicReference`. Stdio test writes initialize plus concurrent `whoami` / `get_channel` / `read_messages` and asserts all three ids come back.
+
+## 2026-12-01 — API-key login cost
+
+- Justin measured authenticated board calls at ~4.5s each because every request ran PBKDF2 at the stored 600000 iterations against every active credential, with no cache.
+- Default iterations for new hashes are 1000 (`HubDefaults`). `CredentialHashPort.needsRehash` plus login-time rewrite picks up that count on existing keys without a rotation endpoint.
+- `BearerAuthService` fingerprints the presented key (SHA-256), caches credential id + stored `keyHash` + principal, skips inactive credentials before PBKDF2, and re-reads the credential on a cache hit so revoke/rotate still fail closed.
+
+## 2026-12-01 — publish MCP jar from the board
+
+- Unauthenticated `GET /agent-hub-mcp.jar` serves the MCP exec jar when `AGENT_HUB_MCP_JAR` (or `--mcp-jar`) points at a file. Missing file is 404. The Docker image copies the jar and sets that env.
