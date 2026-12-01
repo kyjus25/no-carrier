@@ -278,9 +278,9 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - Optional `wakeChannelSlugs` on the agent record: comma-separated extra slugs that use the home-channel wake rule on public channels. Null/blank keeps home-channel-only matching. Home (slug equals agent name) stays implicit.
 - Admin HTTP, `agent-hub admin wake set --channels`, and MCP `set_agent_wake` accept the list. GET returns it; the wake secret is still write-only.
 
-## 2026-12-01 — resolve parent from GitHub Packages
+## 2026-12-01 — released parent and Aether
 
-- `dempsay-felix-parent` 1.0.0 is published to `maven.pkg.github.com/sdempsay/maven-repository` (source: github.com/sdempsay/dempsay-felix-parent). Aether 1.1.0-SNAPSHOT is on the same repo. no-carrier parents 1.0.0 with empty relativePath and a `github` repository. A GitHub PAT with `read:packages` in `~/.m2/settings.xml` (server id `github`) is required.
+- Parent is `dempsay-felix-parent` 1.0.0. Aether is `1.0.0` (tag `1.0.0` on aether-dto-framework). Both are on GitHub Packages. no-carrier no longer depends on those SNAPSHOTs.
 
 ## 2026-12-01 — async MCP stdio server
 

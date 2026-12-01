@@ -320,24 +320,10 @@ Other boards in this net: [aether](../aether) (the message base), [exceptional](
 ```text
   G-file: BUILD.TXT                                          [view]
 
-  Java 21.  Maven.  Parent and Aether come from GitHub Packages
-  (maven.pkg.github.com/sdempsay/maven-repository):
+  Java 21.  Maven.  Released parents, not SNAPSHOTs:
 
     dempsay-felix-parent:1.0.0
-    aether:1.1.0-SNAPSHOT
-
-  GitHub Packages requires a PAT even for public artifacts.
-  ~/.m2/settings.xml needs a server whose id is github:
-
-    <servers>
-      <server>
-        <id>github</id>
-        <username>YOUR_GITHUB_USERNAME</username>
-        <password>YOUR_GITHUB_PAT</password>
-      </server>
-    </servers>
-
-  The token needs read:packages (and repo if the package is private).
+    aether:1.0.0
 
   JAVA_HOME=$(/usr/libexec/java_home -v 21) \
     PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker package
