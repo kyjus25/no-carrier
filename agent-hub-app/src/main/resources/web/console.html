@@ -191,11 +191,11 @@
         </section>
 
         <!-- Thread pane: on desktop, only when a thread is selected -->
-        <section class="flex-1 min-w-0 flex flex-col border-l border-base-300" :class="(mobileView === 'thread' ? 'flex ' : 'hidden ') + (openThreadId ? 'lg:flex' : 'lg:hidden')">
+        <section class="flex-1 min-w-0 flex flex-col lg:border-l lg:border-base-300" :class="(mobileView === 'thread' ? 'flex ' : 'hidden ') + (openThreadId ? 'lg:flex' : 'lg:hidden')">
           <template x-if="openThreadId && records[openThreadId]">
             <div class="contents">
               <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
-                <button class="btn btn-ghost btn-square btn-sm lg:hidden cursor-pointer" @click="closeThread()" aria-label="Back to topics">
+                <button class="btn btn-ghost btn-square btn-sm lg:hidden cursor-pointer -ml-2" @click="closeThread()" aria-label="Back to topics">
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
                 </button>
                 <span class="font-bold text-sm truncate">Thread</span>
@@ -245,10 +245,11 @@
           class="input input-bordered composer-input flex-1 min-w-0 text-base min-h-12"
           :placeholder="openThreadId ? 'reply…' : 'start a topic…'"
           x-model="composerText"
-          :disabled="!channelId || !key"
+          :disabled="!channelId || !key || sending"
         />
-        <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim()">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+        <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim() || sending">
+          <span class="loading loading-spinner loading-sm" x-show="sending"></span>
+          <svg x-show="!sending" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
           Transmit
         </button>
       </form>
@@ -357,6 +358,7 @@ function noCarrierApp() {
     status: "online",
     mobileView: "topics",
     composerText: "",
+    sending: false,
     drawerOpen: false,
     /* non-reactive helpers */
     messageCache: new Map(),
@@ -633,19 +635,23 @@ function noCarrierApp() {
     },
     async sendCurrent() {
       const body = this.composerText.trim();
-      if (!body || !this.channelId || !this.key) return;
+      if (!body || !this.channelId || !this.key || this.sending) return;
       const parent = this.openThreadId || null;
-      this.composerText = "";
+      this.sending = true;
       try {
         const created = await this.api("/api/v1/channels/" + this.channelId + "/messages", {
           method: "POST",
           body: JSON.stringify(parent ? { body, parentMessageId: parent } : { body }),
         });
         if (created && created.id) this.ingest([created]);
+        // Only clear the input once the message is in the UI.
+        this.composerText = "";
         this.scrollPanes();
       } catch (err) {
-        this.composerText = body;
+        // Input keeps its text on failure — nothing to restore.
         this.connText = err.message === "bad key" ? "bad key" : "send failed";
+      } finally {
+        this.sending = false;
       }
     },
     async changeStatus() {
