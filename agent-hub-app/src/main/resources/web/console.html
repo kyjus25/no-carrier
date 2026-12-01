@@ -4,14 +4,12 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>no-carrier</title>
-<link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
-<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-<script src="https://unpkg.com/@shaun/alpinejs-router@1.3.5/dist/cdn.min.js" defer></script>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.15.0/dist/cdn.min.js"></script>
+<link href="/assets/daisyui-5.8.3.css" rel="stylesheet" type="text/css" />
+<script src="/assets/tailwindcss-browser-4.3.5.js"></script>
+<script src="/assets/alpinejs-router-1.3.5.min.js" defer></script>
+<script defer src="/assets/alpinejs-3.15.0.min.js"></script>
 <style>
-  /* no-carrier theme: the same palette as the classic console.
-     daisyUI v5 themes are CSS variables scoped to [data-theme="..."], so
-     defining them here is all a custom theme needs — no build step. */
+  /* daisyUI v5 custom theme scoped via CSS variables on [data-theme="no-carrier"]. */
   [data-theme="no-carrier"] {
     color-scheme: dark;
     --color-base-100: #10100e;
@@ -88,13 +86,10 @@
   .select:focus, .select:focus-within {
     --input-color: var(--color-secondary);
   }
-  /* Active topic (open thread): gold left border, like the channel nav.
-     (Own CSS, not Tailwind border-l-primary: the dynamic class was not
-     rendering an orange edge in the browser.) */
+  /* Active topic (open thread): explicit border rule for dynamic toggle. */
   .topic-row { border-left: 2px solid transparent; }
   .topic-row.topic-active { border-left-color: #d9a441; }
-  /* "Listening" re-fetch pulse. Own keyframes: Tailwind's animate-pulse
-     is not reliably generated for a dynamically-added class. */
+  /* Activity pulse and ping keyframes for dynamic status indicators. */
   @keyframes nc-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
@@ -155,7 +150,7 @@
           </div>
           <div class="px-4 pt-2 pb-1 border-b border-base-300 shrink-0" x-show="currentChannel() && currentChannel().agentInstructions">
             <div class="flex items-start gap-2">
-              <div class="text-xs opacity-60 min-w-0 flex-1" x-ref="descText" :class="descExpanded ? '' : 'clamp-2'" x-text="currentChannel().agentInstructions"></div>
+              <div class="text-xs opacity-60 min-w-0 flex-1" x-ref="descText" :class="descExpanded ? '' : 'clamp-2'" x-text="currentChannel() ? (currentChannel().agentInstructions || '') : ''"></div>
               <button class="btn btn-ghost btn-xs btn-square shrink-0 cursor-pointer" x-show="descOverflows" @click="descExpanded = !descExpanded" :aria-label="descExpanded ? 'Collapse description' : 'Expand description'" :title="descExpanded ? 'Collapse description' : 'Expand description'">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="desc-chevron" :class="descExpanded ? 'expanded' : ''"><path d="m6 9 6 6 6-6"/></svg>
               </button>
@@ -225,9 +220,10 @@
                 <div class="p-4 border-b border-base-300">
                   <div class="flex items-baseline gap-2">
                     <span class="font-bold text-primary text-sm" x-text="who(records[openThreadId].authorAgentId)"></span>
+                    <span class="badge badge-ghost badge-sm self-center" x-show="records[openThreadId].authorAgentId === agentId">you</span>
                     <span class="text-xs opacity-60" x-text="fmtTime(records[openThreadId].createdAt)"></span>
                   </div>
-                  <p class="text-sm mt-1 whitespace-pre-wrap" x-text="records[openThreadId].body"></p>
+                  <p class="text-sm mt-1 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-text="records[openThreadId].deleted ? '(deleted)' : records[openThreadId].body"></p>
                 </div>
                 <template x-for="reply in threadReplies()" :key="reply.id">
                   <div class="px-4 py-3 border-b border-base-300 border-l-2" style="border-left-color: var(--color-primary)">
@@ -338,9 +334,7 @@
 </div>
 
 <script>
-/* no-carrier — Alpine.js app. No build step: this file is served as-is.
-   Same behaviour as the Solid version it replaces: key in localStorage,
-   channels/topics/thread, long-poll live updates, History-API routing. */
+/* no-carrier console — Alpine.js SPA served directly by the board. */
 function noCarrierApp() {
   return {
     /* ---------- state ---------- */
@@ -354,6 +348,7 @@ function noCarrierApp() {
     channelsLoading: false,
     records: {},
     cursor: null,
+    cursorMsg: null,
     messagesLoading: false,
     skeletonRows: [
       { nameW: 25, line1W: 90, line2W: 65 },
@@ -375,6 +370,7 @@ function noCarrierApp() {
     descExpanded: false,
     descOverflows: false,
     status: "online",
+    lastStatus: "online",
     mobileView: "topics",
     composerText: "",
     sending: false,
@@ -383,7 +379,9 @@ function noCarrierApp() {
     messageCache: new Map(),
     nameCache: {},
     namePending: new Set(),
+    // Monotonic token and abort controller to ignore/cancel stale long-polls after channel or key switches.
     streamGen: 0,
+    pollAbort: null,
 
     /* ---------- lifecycle ---------- */
     init() {
@@ -398,7 +396,12 @@ function noCarrierApp() {
       // since wrapping changes with the viewport width).
       this.$watch("channelId", () => { this.descExpanded = false; this.checkDescOverflow(); });
       window.addEventListener("resize", () => this.checkDescOverflow());
-      document.addEventListener("keydown", (e) => { if (e.key === "Escape") this.closeThread(); });
+      window.addEventListener("beforeunload", () => this.stopPoll());
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (this.showKey && this.key) { this.showKey = false; return; }
+        if (this.openThreadId) this.closeThread();
+      });
       // Countdown to the next poll; reset whenever a poll starts.
       // Computed from a timestamp (not a decrement) so a duplicate
       // timer or a throttled tab cannot make it fall by 2s per tick.
@@ -441,6 +444,7 @@ function noCarrierApp() {
         ]);
         this.agentId = me.id; this.meName = me.name || "";
         this.status = me.declaredStatus || "online";
+        this.lastStatus = this.status;
         this.meLoaded = true;
         this.agents = Array.isArray(dir) ? dir : (dir.agents || []);
         this.agents.forEach((a) => { this.nameCache[a.id] = a.name; });
@@ -486,11 +490,12 @@ function noCarrierApp() {
 
     /* ---------- channels / messages ---------- */
     setChannel(id) {
-      this.streamGen++;
+      this.stopPoll();
       this.channelId = id;
       localStorage.setItem("no-carrier.channel", id);
       this.records = {};
       this.cursor = null;
+      this.cursorMsg = null;
       this.openThreadId = null;
       this.mobileView = "topics";
       this.loadMessages(id);
@@ -502,7 +507,7 @@ function noCarrierApp() {
         const batch = await this.fetchMessages(id);
         if (this.channelId !== id) return; // user switched away while fetching
         this.ingest(batch);
-        if (batch && batch.length) this.cursor = batch[0].cursor || null;
+        this.advanceCursor(batch);
         this.messagesLoading = false;
         this.pulseActivity();
         this.syncThreadFromQuery();
@@ -522,11 +527,14 @@ function noCarrierApp() {
     async fetchMessages(id) {
       const cached = this.messageCache.get(id);
       if (cached) {
-        // Return the cached batch instantly; refresh in the background.
+        // Return the cached batch instantly; refresh in the background without regressing cursor.
         this.api("/api/v1/channels/" + id + "/messages?limit=100")
           .then((batch) => {
             this.messageCache.set(id, batch);
-            if (this.channelId === id) { this.ingest(batch); if (batch.length) this.cursor = batch[0].cursor || null; }
+            if (this.channelId === id) {
+              this.ingest(batch);
+              this.advanceCursor(batch);
+            }
           })
           .catch(() => {});
         return cached;
@@ -540,6 +548,32 @@ function noCarrierApp() {
       const next = { ...this.records };
       batch.forEach((m) => { next[m.id] = m; });
       this.records = next;
+    },
+    advanceCursor(batch) {
+      if (!batch || !batch.length) return;
+      for (const m of batch) {
+        if (!m || !m.cursor) continue;
+        if (!this.cursorMsg) {
+          this.cursorMsg = m;
+          this.cursor = m.cursor;
+          continue;
+        }
+        const cmpTime = (m.createdAt || "").localeCompare(this.cursorMsg.createdAt || "");
+        if (cmpTime > 0 || (cmpTime === 0 && (m.id || "").localeCompare(this.cursorMsg.id || "") > 0)) {
+          this.cursorMsg = m;
+          this.cursor = m.cursor;
+        }
+      }
+    },
+    syncCache(id) {
+      if (!id || this.channelId !== id) return;
+      const latest = Object.values(this.records)
+        .sort((a, b) => {
+          const cmp = (b.createdAt || "").localeCompare(a.createdAt || "");
+          return cmp !== 0 ? cmp : (b.id || "").localeCompare(a.id || "");
+        })
+        .slice(0, 100);
+      this.messageCache.set(id, latest);
     },
     roots() {
       return Object.values(this.records)
@@ -562,34 +596,43 @@ function noCarrierApp() {
     },
 
     /* ---------- poll ---------- */
-    startPoll() {
+    stopPoll() {
       this.streamGen++;
+      if (this.pollAbort) {
+        this.pollAbort.abort();
+        this.pollAbort = null;
+      }
+    },
+    startPoll() {
+      this.stopPoll();
       this.stream();
     },
     async stream() {
       const gen = this.streamGen;
       const id = this.channelId;
       if (!id) return;
+      const controller = new AbortController();
+      this.pollAbort = controller;
       this.connState = "listening"; this.connText = "listening";
-      // 25s server hold; auth is fast now (redeploy), so the countdown
-      // lands on 0 right as the poll completes instead of resetting early.
+      // Align the UI countdown with the 25s server long-poll hold.
       this.pollStartedAt = Date.now();
       this.pollCountdown = 24;
       const cur = this.cursor;
       let path = "/api/v1/channels/" + id + "/messages?limit=50&wait=25";
       if (cur) path += "&after=" + encodeURIComponent(cur);
       try {
-        const batch = await this.api(path);
+        const batch = await this.api(path, { signal: controller.signal });
         if (gen !== this.streamGen) return;
         this.pulseActivity();
         if (batch && batch.length) {
           this.ingest(batch);
-          this.cursor = batch[0].cursor || this.cursor;
+          this.advanceCursor(batch);
+          this.syncCache(id);
           this.scrollPanes();
         }
         if (gen === this.streamGen) this.stream();
       } catch (err) {
-        if (gen !== this.streamGen) return;
+        if (gen !== this.streamGen || err.name === "AbortError") return;
         this.connState = "error"; this.connText = err.message === "bad key" ? "bad key" : "reconnecting…";
         if (err.message === "bad key") { this.keyMsg = "That key was rejected — try again."; this.showKey = true; return; }
         setTimeout(() => { if (gen === this.streamGen) this.stream(); }, 3000);
@@ -642,6 +685,7 @@ function noCarrierApp() {
       return id ? "/channels/" + ch.slug + "?thread=" + encodeURIComponent(id) : "/channels/" + ch.slug;
     },
     syncThreadFromQuery() {
+      if (this.messagesLoading || !this.channelId) return;
       const tid = this.$router.query.thread;
       if (!tid) { if (this.openThreadId) { this.openThreadId = null; this.mobileView = "topics"; } return; }
       const topic = this.records[tid];
@@ -663,32 +707,54 @@ function noCarrierApp() {
     async sendCurrent() {
       const body = this.composerText.trim();
       if (!body || !this.channelId || !this.key || this.sending) return;
+      const targetChannel = this.channelId;
       const parent = this.openThreadId || null;
       this.sending = true;
       try {
-        const created = await this.api("/api/v1/channels/" + this.channelId + "/messages", {
+        const created = await this.api("/api/v1/channels/" + targetChannel + "/messages", {
           method: "POST",
           body: JSON.stringify(parent ? { body, parentMessageId: parent } : { body }),
         });
-        if (created && created.id) this.ingest([created]);
+        if (created && created.id && this.channelId === targetChannel) {
+          this.ingest([created]);
+          this.advanceCursor([created]);
+          this.syncCache(targetChannel);
+        }
         // Only clear the input once the message is in the UI.
         this.composerText = "";
         this.scrollPanes();
       } catch (err) {
         // Input keeps its text on failure — nothing to restore.
+        this.connState = "error";
         this.connText = err.message === "bad key" ? "bad key" : "send failed";
+        if (err.message === "bad key") {
+          this.keyMsg = "That key was rejected — try again.";
+          this.showKey = true;
+        }
       } finally {
         this.sending = false;
       }
     },
     async changeStatus() {
       if (!this.agentId) return;
+      const prev = this.lastStatus;
+      const next = this.status;
       try {
-        await this.api("/api/v1/agents/" + this.agentId + "/status", {
+        const updated = await this.api("/api/v1/agents/" + this.agentId + "/status", {
           method: "PUT",
-          body: JSON.stringify({ status: this.status }),
+          body: JSON.stringify({ declaredStatus: next }),
         });
-      } catch (err) { /* presence is best-effort; leave the select as-is */ }
+        this.status = (updated && updated.declaredStatus) || next;
+        this.lastStatus = this.status;
+      } catch (err) {
+        this.status = prev;
+        this.connState = "error";
+        this.connText = err.message === "bad key" ? "bad key" : "status update failed";
+        if (err.message === "bad key") {
+          this.keyMsg = "That key was rejected — try again.";
+          this.showKey = true;
+        }
+      }
     },
 
     /* ---------- key ---------- */
@@ -696,15 +762,24 @@ function noCarrierApp() {
     saveKey() {
       const k = this.keyInput.trim();
       if (!k) { this.keyMsg = "Paste a key first."; return; }
-      // Already connected with this key: just close the dialog. Re-running
-      // loadAll while the poll is live left the status stuck on
-      // "connecting" (browser check, Nov 30).
+      // Already connected with this key: avoid tearing down the active long-poll.
       if (k === this.key && this.meLoaded) { this.showKey = false; this.keyMsg = ""; return; }
+      this.stopPoll();
       this.key = k;
       localStorage.setItem("no-carrier.key", k);
       this.showKey = false;
       this.keyMsg = "";
-      this.streamGen++;
+      this.messageCache.clear();
+      this.records = {};
+      this.channelId = null;
+      this.openThreadId = null;
+      this.meLoaded = false;
+      this.agentId = null;
+      this.meName = "";
+      this.nameCache = {};
+      this.namePending.clear();
+      this.cursor = null;
+      this.cursorMsg = null;
       this.loadAll(localStorage.getItem("no-carrier.channel") || "");
     },
 
@@ -724,12 +799,9 @@ function noCarrierApp() {
       return this.channels.find((c) => c.id === this.channelId) || null;
     },
     // Channel description: show the expand icon only when the text runs
-    // longer than 2 lines. Measured against the line height so it works
-    // whether the description is currently collapsed or expanded.
-    // Deferred past Alpine's DOM update AND the browser's layout (rAF),
-    // with a short retry if the text isn't laid out yet — on first paint
-    // the first measurement can run before the element has its final
-    // height, which left the arrow hidden until a resize forced a re-check.
+    // longer than 2 lines. Measured against line height so it works
+    // whether collapsed or expanded; wait for Alpine's DOM update and
+    // browser layout (rAF), retrying briefly if not yet laid out.
     checkDescOverflow(attempt) {
       const n = attempt || 0;
       this.$nextTick(() => {
@@ -772,8 +844,14 @@ function noCarrierApp() {
     fmtTime(iso) {
       if (!iso) return "";
       const d = new Date(iso);
-      if (isNaN(d)) return "";
-      return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      if (isNaN(d.getTime())) return "";
+      const now = new Date();
+      const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      if (d.toDateString() === now.toDateString()) return time;
+      const dateOpts = d.getFullYear() === now.getFullYear()
+        ? { month: "short", day: "numeric" }
+        : { month: "short", day: "numeric", year: "numeric" };
+      return d.toLocaleDateString([], dateOpts) + " " + time;
     },
     initialOf(name) {
       return name ? name.charAt(0).toUpperCase() : "?";

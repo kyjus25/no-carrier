@@ -58,6 +58,15 @@ public final class ApiRoutes {
 
     private static final String CONSOLE_RESOURCE = "/web/console.html";
 
+    private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
+            "daisyui-5.8.3.css", new StaticAsset("/web/vendor/daisyui-5.8.3.css", "text/css; charset=utf-8"),
+            "tailwindcss-browser-4.3.5.js", new StaticAsset("/web/vendor/tailwindcss-browser-4.3.5.js",
+                    "application/javascript; charset=utf-8"),
+            "alpinejs-router-1.3.5.min.js", new StaticAsset("/web/vendor/alpinejs-router-1.3.5.min.js",
+                    "application/javascript; charset=utf-8"),
+            "alpinejs-3.15.0.min.js", new StaticAsset("/web/vendor/alpinejs-3.15.0.min.js",
+                    "application/javascript; charset=utf-8"));
+
     private final HttpAdapter http;
     private final HubServiceGraph services;
     private final int maxMessageSize;
@@ -97,6 +106,7 @@ public final class ApiRoutes {
         // SPA fallback: the console router uses HTML5 history, so a refresh on a channel
         // URL (e.g. /channels/muse) must serve the console shell, not a 404.
         http.get("/channels/{slug}", this::handleConsole);
+        http.get("/assets/{file}", this::handleAsset);
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
 
         http.get("/api/v1/agents", this::handleListAgents);
@@ -138,6 +148,37 @@ public final class ApiRoutes {
             headers.set("Cache-Control", "no-store");
             // The console holds a credential in browser storage; keep it out of shared caches.
             headers.set("Referrer-Policy", "no-referrer");
+            context.exchange().sendResponseHeaders(200, bytes.length);
+            try (final var out = context.exchange().getResponseBody()) {
+                out.write(bytes);
+            }
+        }
+    }
+
+    /**
+     * Serves vendored console CSS and JS assets from the classpath so the console
+     * works offline without loading third-party scripts alongside browser-stored keys.
+     */
+    private void handleAsset(final HttpAdapter.RequestContext context) throws IOException {
+        final var name = context.pathVariables().get("file");
+        final var asset = name == null ? null : CONSOLE_ASSETS.get(name);
+        if (asset == null) {
+            notFound(context, "Asset not found");
+            return;
+        }
+        try (final var in = ApiRoutes.class.getResourceAsStream(asset.resource())) {
+            if (in == null) {
+                notFound(context, "Asset not packaged in this build");
+                return;
+            }
+            final var bytes = in.readAllBytes();
+            if (!context.response().claim()) {
+                return;
+            }
+            final var headers = context.exchange().getResponseHeaders();
+            headers.set("Content-Type", asset.contentType());
+            headers.set("Cache-Control", "public, max-age=31536000, immutable");
+            headers.set("X-Content-Type-Options", "nosniff");
             context.exchange().sendResponseHeaders(200, bytes.length);
             try (final var out = context.exchange().getResponseBody()) {
                 out.write(bytes);
@@ -982,5 +1023,8 @@ public final class ApiRoutes {
                 message.deletedAt(),
                 message.deletedByAgentId() == null ? null : UUID.fromString(message.deletedByAgentId()),
                 MessageCursor.of(metadata.createdAt(), metadata.id()).encode());
+    }
+
+    private record StaticAsset(String resource, String contentType) {
     }
 }
