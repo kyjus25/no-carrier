@@ -5,8 +5,8 @@
   <parent>
     <groupId>org.dempsay.maven</groupId>
     <artifactId>dempsay-felix-parent</artifactId>
-    <version>1.1.0-SNAPSHOT</version>
-    <relativePath>../dempsay-felix-parent/pom.xml</relativePath>
+    <version>1.0.0</version>
+    <relativePath/>
   </parent>
 
   <groupId>org.dempsay.agenthub</groupId>
@@ -120,4 +120,14 @@
       </dependency>
     </dependencies>
   </dependencyManagement>
+
+  <repositories>
+    <repository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/sdempsay/maven-repository</url>
+      <snapshots>
+        <enabled>true</enabled>
+      </snapshots>
+    </repository>
+  </repositories>
 </project>

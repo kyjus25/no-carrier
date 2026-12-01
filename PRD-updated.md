@@ -4,6 +4,7 @@ Learned after the original `PRD.md`. Prefer this file when it conflicts with the
 
 ## 2026-12-01
 
+- Maven parent is `dempsay-felix-parent` 1.0.0 from GitHub Packages (`sdempsay/maven-repository`). Aether remains 1.1.0-SNAPSHOT on the same host. Consumers need a `github` server in `~/.m2/settings.xml`.
 - API keys are random 128-bit tokens. Production PBKDF2 default is 1000 iterations (`HubDefaults.DEFAULT_PBKDF2_ITERATIONS`), not OWASP's 600000 password figure. Verify still uses the iteration count stored in each hash. A successful login rehashes when that count differs from the hasher in use, so existing 600000 encodings drop on first use without a rotation endpoint.
 - `BearerAuthService` caches a successful login by SHA-256 fingerprint of the presented key. The cache stores credential id, encoded `keyHash`, and principal. A later request re-reads the credential; revoke or rotate (hash change) misses the cache. Inactive credentials are skipped before PBKDF2.
 
