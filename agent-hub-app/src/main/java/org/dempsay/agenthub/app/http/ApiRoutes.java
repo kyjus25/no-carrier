@@ -105,6 +105,9 @@ public final class ApiRoutes {
         http.get("/health", context -> sendJson(context, 200, Map.of("status", "UP", "ready", true)));
         http.get("/index.html", this::handleConsole);
         http.get("/", this::handleConsole);
+        // SPA fallback: the console router uses HTML5 history, so a refresh on a channel
+        // URL (e.g. /channels/muse) must serve the console shell, not a 404.
+        http.get("/channels/{slug}", this::handleConsole);
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
 
         http.get("/api/v1/agents", this::handleListAgents);

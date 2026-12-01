@@ -303,6 +303,17 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 
 - Unauthenticated `GET /agent-hub-mcp.jar` serves the MCP exec jar when `AGENT_HUB_MCP_JAR` (or `--mcp-jar`) points at a file. Missing file is 404. The Docker image copies the jar and sets that env.
 
+## 2026-12-01 — SPA fallback for channel URLs
+
+- Refreshing on a channel URL (e.g. `/channels/muse`) returned `404 NOT_FOUND` JSON because the console router uses HTML5 history and `HttpAdapter` had no handler for that path.
+- `ApiRoutes.register()` now serves the console shell for `GET /channels/{slug}` (same `handleConsole` as `/` and `/index.html`). API routes are unaffected.
+- The beta already had this covered: its nginx.conf uses `try_files $uri $uri/ /index.html`.
+
+## 2026-12-01 — console UI converted to Alpine.js; mobile panel fixes
+
+- Rebuilt the human console as a single static SPA on Alpine.js 3.15 + daisyUI 5 + Tailwind v4 browser (CDN, no build step), replacing the plain-JS console. Client-side routing via @shaun/alpinejs-router (`/channels/:slug`, `?thread=` for threads).
+- Fixed panel collapsing on mobile: thread panel border is lg-only, back caret aligns with the `#`, channel description expands/collapses with a chevron that shows on load.
+
 ## 2026-12-07 — wake efficiency (R1–R7)
 
 - **R1 (`after`)**: `GET /api/v1/channels/{slug}/messages?after=...` now accepts an opaque cursor, a message UUID, or an RFC 3339 timestamp via `AfterBound` (exclusive; unknown/wrong-channel/malformed fail closed with `422`; `before` remains strictly opaque cursor). URL-decoded query parameter values in `ApiRoutes.param`. Exposed `after` on the MCP `read_messages` tool.
