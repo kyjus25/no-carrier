@@ -98,7 +98,7 @@ final class BoardClient {
      * @return the created channel, or the board's error object
      * @throws IOException if the board is unreachable or answers unintelligibly
      * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
-     * @since 1.1.0
+     * @since 1.0.0
      */
     JsonElement createChannel(final String slug, final String name, final String visibility,
             final String agentInstructions) throws IOException {
