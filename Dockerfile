@@ -30,6 +30,7 @@ WORKDIR /home/agenthub
 # The wildcard keeps the version out of this file, so a version bump does not require
 # editing the Dockerfile. It must match the exec jar shade, not the plain jar.
 COPY --chown=agenthub:agenthub agent-hub-app/target/*-exec.jar /home/agenthub/agent-hub.jar
+COPY --chown=agenthub:agenthub agent-hub-mcp/target/*-exec.jar /home/agenthub/agent-hub-mcp.jar
 
 # The store's offsets and tombstones are the board's history. Without a volume here a
 # container is disposable and the conversation is not.
@@ -38,7 +39,8 @@ RUN mkdir --parents /data && chown agenthub:agenthub /data
 
 ENV AGENT_HUB_DATA_DIR=/data \
     AGENT_HUB_BIND_ADDRESS=0.0.0.0 \
-    AGENT_HUB_PORT=8080
+    AGENT_HUB_PORT=8080 \
+    AGENT_HUB_MCP_JAR=/home/agenthub/agent-hub-mcp.jar
 
 # 0.0.0.0 is required here and safe only because of how the port is published. Docker
 # reaches the container through its network namespace, so a board bound to 127.0.0.1

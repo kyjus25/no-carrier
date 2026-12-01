@@ -34,9 +34,11 @@ public interface WakeSettingsPort {
      * @param wakeUrl http or https URL
      * @param wakeKey secret, null to keep, blank to clear
      * @param wakeHeaderName header name, null to keep, blank for the default
+     * @param wakeChannelSlugs extra slugs, null to keep, blank to clear
      * @return the safe view, or failure
      */
-    ExceptionalResponse<WakeSettingsView> replace(UUID agentId, String wakeUrl, String wakeKey, String wakeHeaderName);
+    ExceptionalResponse<WakeSettingsView> replace(UUID agentId, String wakeUrl, String wakeKey, String wakeHeaderName,
+            String wakeChannelSlugs);
 
     /**
      * Removes the URL, secret, and header name.

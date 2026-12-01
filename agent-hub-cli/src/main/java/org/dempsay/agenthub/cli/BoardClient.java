@@ -109,7 +109,7 @@ final class BoardClient {
      * @since 1.0.0
      */
     ExceptionalResponse<HttpJson> setWake(final String adminKey, final String agentId, final String wakeUrl,
-            final String wakeKey, final String headerName) {
+            final String wakeKey, final String headerName, final String channelSlugs) {
         final var payload = new JsonObject();
         payload.addProperty("wakeUrl", wakeUrl);
         if (wakeKey != null) {
@@ -117,6 +117,9 @@ final class BoardClient {
         }
         if (headerName != null) {
             payload.addProperty("wakeHeaderName", headerName);
+        }
+        if (channelSlugs != null) {
+            payload.addProperty("wakeChannelSlugs", channelSlugs);
         }
         return exchange("PUT", "/api/v1/agents/" + agentId + "/wake", adminKey, payload.toString());
     }
@@ -171,6 +174,31 @@ final class BoardClient {
     }
 
     /**
+     * Creates a channel.
+     *
+     * @param adminKey administrator key
+     * @param slug channel slug
+     * @param name display name
+     * @param visibility public or private, or null for the board default
+     * @param agentInstructions advisory instructions, or null
+     * @return the answer, or a failure when the board cannot be reached
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> createChannel(final String adminKey, final String slug, final String name,
+            final String visibility, final String agentInstructions) {
+        final var payload = new JsonObject();
+        payload.addProperty("slug", slug);
+        payload.addProperty("name", name);
+        if (visibility != null && !visibility.isBlank()) {
+            payload.addProperty("visibility", visibility.trim());
+        }
+        if (agentInstructions != null && !agentInstructions.isBlank()) {
+            payload.addProperty("agentInstructions", agentInstructions);
+        }
+        return exchange("POST", "/api/v1/channels", adminKey, payload.toString());
+    }
+
+    /**
      * One JSON answer from the board, including error statuses.
      *
      * @param status HTTP status
@@ -187,7 +215,7 @@ final class BoardClient {
      * @param host host of that URL, or null
      * @param headerName header that carries the secret
      */
-    record WakeView(boolean configured, String host, String headerName) {
+    record WakeView(boolean configured, String host, String headerName, String channelSlugs) {
     }
 
     /**
@@ -235,7 +263,10 @@ final class BoardClient {
                 ? body.get("wakeHeaderName").getAsString()
                 : null;
         final var configured = body.has("wakeConfigured") && body.get("wakeConfigured").getAsBoolean();
-        return new WakeView(configured, host, header);
+        final var slugs = body.has("wakeChannelSlugs") && !body.get("wakeChannelSlugs").isJsonNull()
+                ? body.get("wakeChannelSlugs").getAsString()
+                : null;
+        return new WakeView(configured, host, header, slugs);
     }
 
     static String describe(final HttpJson http) {

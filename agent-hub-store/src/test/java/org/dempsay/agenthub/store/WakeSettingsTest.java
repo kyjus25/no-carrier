@@ -43,9 +43,9 @@ class WakeSettingsTest {
         final var nanobot = "22222222-2222-2222-2222-222222222222";
         final var quiet = "33333333-3333-3333-3333-333333333333";
         final var agents = List.of(
-                new Candidate(peyton, "Peyton", true),
-                new Candidate(nanobot, "nanobot", true),
-                new Candidate(quiet, "quiet", false));
+                new Candidate(peyton, "Peyton", true, null),
+                new Candidate(nanobot, "nanobot", true, "weekly-work"),
+                new Candidate(quiet, "quiet", false, "weekly-work"));
 
         assertEquals(List.of(), WakeRelevance.select(true, nanobot, "peyton", false, Set.of(), agents),
                 "a tombstone selects nobody");
@@ -63,6 +63,12 @@ class WakeSettingsTest {
                 "a reply in a thread the agent has not touched does not ping");
         assertFalse(WakeRelevance.select(false, nanobot, "quiet", false, Set.of(), agents).contains(quiet),
                 "an agent with no wake URL is skipped");
+        assertEquals(List.of(nanobot), WakeRelevance.select(false, peyton, "weekly-work", false, Set.of(), agents),
+                "a top-level post in an extra slug pings that agent");
+        assertEquals(List.of(nanobot), WakeRelevance.select(false, peyton, "WEEKLY-WORK", true, Set.of(), agents),
+                "an extra slug matches without regard to case");
+        assertFalse(WakeRelevance.select(false, peyton, "weekly-work", false, Set.of(), agents).contains(quiet),
+                "extra slugs do not override a missing wake URL");
     }
 
     @Test
@@ -88,12 +94,13 @@ class WakeSettingsTest {
         assertTrue(settings.setDelaySeconds(0).wasNoError());
         assertEquals(0, settings.delaySeconds());
 
-        assertTrue(settings.replace(id, "ftp://example/wake", SECRET, null).wasError());
-        final var stored = settings.replace(id, "http://127.0.0.1:9/wake", SECRET, null);
+        assertTrue(settings.replace(id, "ftp://example/wake", SECRET, null, null).wasError());
+        final var stored = settings.replace(id, "http://127.0.0.1:9/wake", SECRET, null, "weekly-work");
         assertTrue(stored.wasNoError());
         assertTrue(stored.response().wakeConfigured());
         assertEquals("127.0.0.1", stored.response().wakeUrlHost());
         assertEquals(WakeRules.DEFAULT_HEADER, stored.response().wakeHeaderName());
+        assertEquals("weekly-work", stored.response().wakeChannelSlugs());
         assertFalse(stored.response().toString().contains(SECRET));
         assertFalse(stored.response().toString().contains("wakeKey"));
 
@@ -106,11 +113,13 @@ class WakeSettingsTest {
         assertEquals(SECRET, settings.credentials(id).orElseThrow().key());
         assertEquals("busy", agents.get(id).response().resource().declaredStatus());
 
-        final var kept = settings.replace(id, "https://example.test/wake", null, "X-Test-Wake");
+        final var kept = settings.replace(id, "https://example.test/wake", null, "X-Test-Wake", null);
         assertTrue(kept.wasNoError());
         assertEquals(SECRET, settings.credentials(id).orElseThrow().key(),
                 "omitting the secret on a later update keeps it");
         assertEquals("example.test", kept.response().wakeUrlHost());
+        assertEquals("weekly-work", kept.response().wakeChannelSlugs(),
+                "omitting extra slugs on a later update keeps them");
         assertFalse(kept.response().toString().contains(SECRET));
 
         assertTrue(settings.clear(id).wasNoError());
@@ -151,6 +160,6 @@ class WakeSettingsTest {
     }
 
     private static AgentDto agent(final String name) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active", null, null, null);
+        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active", null, null, null, null);
     }
 }

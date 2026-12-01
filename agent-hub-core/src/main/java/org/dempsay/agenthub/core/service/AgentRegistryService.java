@@ -89,13 +89,13 @@ public class AgentRegistryService implements AgentRegistryPort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(final UUID agentId, final String wakeUrl,
-            final String wakeKey, final String wakeHeaderName) {
+            final String wakeKey, final String wakeHeaderName, final String wakeChannelSlugs) {
         final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
         if (!response.wasNoError()) {
             return ExceptionalResponse.failure();
         }
 
-        final var updated = response.response().resource().withWake(wakeUrl, wakeKey, wakeHeaderName);
+        final var updated = response.response().resource().withWake(wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {

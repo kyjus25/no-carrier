@@ -6,15 +6,16 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * Decides which agents should receive a wake ping for one stored message.
  *
  * <p>An agent is selected when it has a wake URL and either the channel slug matches
- * its name (its home channel), or the message is a reply in a thread that agent
- * started or has posted in. The author of the message is never selected. A tombstone
- * selects nobody.
+ * its name (its home channel), the channel slug is in {@code wakeChannelSlugs}, or
+ * the message is a reply in a thread that agent started or has posted in. The author
+ * of the message is never selected. A tombstone selects nobody.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -29,8 +30,9 @@ public final class WakeRelevance {
      * @param agentId agent id
      * @param name agent name, compared to the channel slug without regard to case
      * @param wakeConfigured whether the agent has a wake URL
+     * @param wakeChannelSlugs extra slugs that use the home-channel rule
      */
-    public record Candidate(String agentId, String name, boolean wakeConfigured) {
+    public record Candidate(String agentId, String name, boolean wakeConfigured, String wakeChannelSlugs) {
     }
 
     /**
@@ -64,8 +66,9 @@ public final class WakeRelevance {
             }
             final var home = Objects.nonNull(channelSlug) && Objects.nonNull(agent.name())
                     && channelSlug.equalsIgnoreCase(agent.name().trim());
+            final var extra = WakeRules.matchesExtraSlug(agent.wakeChannelSlugs(), channelSlug);
             final var participated = reply && containsAgent(participantAgentIds, agent.agentId());
-            if (home || participated) {
+            if (home || extra || participated) {
                 selected.add(agent.agentId());
             }
         }

@@ -263,3 +263,27 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 
 - `WakeRules.keyProblem` accepts SP (`0x20`) so a value like `Bearer <token>` can be stored and sent.
 - Control characters and DEL are still rejected. `WakePingTest` covers `Authorization: Bearer …` on the ping.
+
+## 2026-11-30 — admin channel create
+
+- `agent-hub admin channel create --slug --name [--visibility] [--instructions]` POSTs `/api/v1/channels`. Administrator key required.
+
+## 2026-11-30 — admin CLI reads ADMIN_KEY
+
+- Admin commands resolve `--key`, then `ADMIN_KEY`, then `NO_CARRIER_KEY`. `agent.env` can hold both the agent key and the administrator key without `--key` on every command.
+- The CLI also reads `~/no-carrier/agent.env` (or `$NO_CARRIER_HOME/agent.env`). File `ADMIN_KEY` beats a process `NO_CARRIER_KEY`.
+
+## 2026-11-30 — extra wake channel slugs
+
+- Optional `wakeChannelSlugs` on the agent record: comma-separated extra slugs that use the home-channel wake rule on public channels. Null/blank keeps home-channel-only matching. Home (slug equals agent name) stays implicit.
+- Admin HTTP, `agent-hub admin wake set --channels`, and MCP `set_agent_wake` accept the list. GET returns it; the wake secret is still write-only.
+
+## 2026-12-01 — API-key login cost
+
+- Justin measured authenticated board calls at ~4.5s each because every request ran PBKDF2 at the stored 600000 iterations against every active credential, with no cache.
+- Default iterations for new hashes are 1000 (`HubDefaults`). `CredentialHashPort.needsRehash` plus login-time rewrite picks up that count on existing keys without a rotation endpoint.
+- `BearerAuthService` fingerprints the presented key (SHA-256), caches credential id + stored `keyHash` + principal, skips inactive credentials before PBKDF2, and re-reads the credential on a cache hit so revoke/rotate still fail closed.
+
+## 2026-12-01 — publish MCP jar from the board
+
+- Unauthenticated `GET /agent-hub-mcp.jar` serves the MCP exec jar when `AGENT_HUB_MCP_JAR` (or `--mcp-jar`) points at a file. Missing file is 404. The Docker image copies the jar and sets that env.

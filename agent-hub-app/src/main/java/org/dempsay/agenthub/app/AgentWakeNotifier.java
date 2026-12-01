@@ -73,10 +73,12 @@ public final class AgentWakeNotifier implements NotificationPort {
             return;
         }
         final var candidates = new ArrayList<WakeRelevance.Candidate>();
+        final var publicChannel = "public".equalsIgnoreCase(channel.response().resource().visibility());
         listed.response().forEach(agent -> candidates.add(new WakeRelevance.Candidate(
                 agent.metadata().id(),
                 agent.resource().name(),
-                agent.resource().wakeConfigured())));
+                agent.resource().wakeConfigured(),
+                publicChannel ? agent.resource().wakeChannelSlugs() : null)));
 
         final boolean reply = Objects.nonNull(message.parentMessageId()) && !message.parentMessageId().isBlank();
         final var participants = reply

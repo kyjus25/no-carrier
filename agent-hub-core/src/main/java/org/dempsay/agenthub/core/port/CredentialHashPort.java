@@ -28,4 +28,18 @@ public interface CredentialHashPort {
      * @return {@code true} on match; {@code false} on mismatch or unusable input
      */
     ExceptionalResponse<Boolean> matches(String plaintextKey, String encodedHash);
+
+    /**
+     * Reports whether {@code encodedHash} should be replaced by {@link #hash} of the same key.
+     *
+     * <p>Used after a successful match so stored API keys pick up a new iteration count
+     * without a rotation endpoint.
+     *
+     * @param encodedHash previously persisted encoding
+     * @return true when a new encoding should be stored
+     * @since 1.0.0
+     */
+    default boolean needsRehash(final String encodedHash) {
+        return false;
+    }
 }

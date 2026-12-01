@@ -64,7 +64,7 @@ final class WakeAdminCommand {
             return 2;
         }
         return finishView(new BoardClient(base(args)).setWake(key, agent, url.trim(), option(args, "--wake-key"),
-                option(args, "--header")));
+                option(args, "--header"), option(args, "--channels")));
     }
 
     private int clear(final String[] args) {
@@ -154,6 +154,9 @@ final class WakeAdminCommand {
         if (Objects.nonNull(view.headerName())) {
             out.println("wakeHeaderName: " + view.headerName());
         }
+        if (Objects.nonNull(view.channelSlugs())) {
+            out.println("wakeChannelSlugs: " + view.channelSlugs());
+        }
     }
 
     private String agent(final String[] args) {
@@ -166,17 +169,17 @@ final class WakeAdminCommand {
     }
 
     private String adminKey(final String[] args) {
-        final var key = firstNonBlank(option(args, "--key"), System.getenv(AgentHubCli.KEY_ENV));
+        final var key = AgentHubCli.resolveAdminKey(option(args, "--key"));
         if (Objects.isNull(key)) {
             err.println("agent-hub: an administrator key is required");
-            err.println("agent-hub: pass --key or set " + AgentHubCli.KEY_ENV);
+            err.println("agent-hub: pass --key or set " + AgentHubCli.ADMIN_KEY_ENV + " or " + AgentHubCli.KEY_ENV);
             return null;
         }
         return key;
     }
 
     private String base(final String[] args) {
-        return firstNonBlank(option(args, "--base"), System.getenv(AgentHubCli.BASE_ENV), AgentHubCli.DEFAULT_BASE_URL);
+        return AgentHubCli.resolveBase(option(args, "--base"));
     }
 
     private void usage(final boolean error) {
@@ -187,26 +190,18 @@ final class WakeAdminCommand {
         stream.println("secret is write-only: it is not printed and not returned by the board.");
         stream.println();
         stream.println("  show  --agent ID");
-        stream.println("  set   --agent ID --url URL [--wake-key SECRET] [--header NAME]");
+        stream.println("  set   --agent ID --url URL [--wake-key SECRET] [--header NAME] [--channels SLUGS]");
         stream.println("  clear --agent ID");
         stream.println("  delay [--seconds N]     N is 0..300; 0 sends on the next turn; default 30");
         stream.println("  test  --agent ID        POST once now and print the status code");
         stream.println();
         stream.println("  --base URL        board base URL (env " + AgentHubCli.BASE_ENV + ")");
-        stream.println("  --key KEY         administrator key (env " + AgentHubCli.KEY_ENV + ")");
+        stream.println("  --key KEY         administrator key (env " + AgentHubCli.ADMIN_KEY_ENV
+                + ", else " + AgentHubCli.KEY_ENV + ")");
     }
 
     private static boolean isHelp(final String token) {
         return "help".equals(token) || "--help".equals(token) || "-h".equals(token);
-    }
-
-    private static String firstNonBlank(final String... candidates) {
-        for (final var candidate : candidates) {
-            if (candidate != null && !candidate.isBlank()) {
-                return candidate.trim();
-            }
-        }
-        return null;
     }
 
     private static String option(final String[] args, final String name) {

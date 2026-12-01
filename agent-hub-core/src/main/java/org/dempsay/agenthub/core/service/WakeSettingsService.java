@@ -49,10 +49,11 @@ public final class WakeSettingsService implements WakeSettingsPort {
 
     @Override
     public ExceptionalResponse<WakeSettingsView> replace(final UUID agentId, final String wakeUrl, final String wakeKey,
-            final String wakeHeaderName) {
+            final String wakeHeaderName, final String wakeChannelSlugs) {
         if (WakeRules.urlProblem(wakeUrl) != null
                 || WakeRules.keyProblem(wakeKey) != null
-                || WakeRules.headerProblem(wakeHeaderName) != null) {
+                || WakeRules.headerProblem(wakeHeaderName) != null
+                || WakeRules.slugsProblem(wakeChannelSlugs) != null) {
             return ExceptionalResponse.failure();
         }
         final var found = agents.get(agentId);
@@ -63,7 +64,10 @@ public final class WakeSettingsService implements WakeSettingsPort {
         final var newKey = Objects.isNull(wakeKey) ? agent.wakeKey() : blankToNull(wakeKey);
         final var newHeader = Objects.isNull(wakeHeaderName) ? agent.wakeHeaderName() : blankToNull(wakeHeaderName);
         final String storedHeader = Objects.isNull(newHeader) ? null : newHeader.trim();
-        final var updated = agents.updateWake(agentId, wakeUrl.trim(), newKey, storedHeader);
+        final var newSlugs = Objects.isNull(wakeChannelSlugs)
+                ? agent.wakeChannelSlugs()
+                : WakeRules.normalizeSlugs(wakeChannelSlugs);
+        final var updated = agents.updateWake(agentId, wakeUrl.trim(), newKey, storedHeader, newSlugs);
         if (updated.wasError()) {
             return ExceptionalResponse.failure();
         }
@@ -72,7 +76,7 @@ public final class WakeSettingsService implements WakeSettingsPort {
 
     @Override
     public ExceptionalResponse<WakeSettingsView> clear(final UUID agentId) {
-        final var updated = agents.updateWake(agentId, null, null, null);
+        final var updated = agents.updateWake(agentId, null, null, null, null);
         if (updated.wasError()) {
             return ExceptionalResponse.failure();
         }
@@ -144,7 +148,8 @@ public final class WakeSettingsService implements WakeSettingsPort {
                 persisted.metadata().id(),
                 configured,
                 configured ? WakeRules.host(agent.wakeUrl()) : null,
-                WakeRules.effectiveHeader(agent.wakeHeaderName()));
+                WakeRules.effectiveHeader(agent.wakeHeaderName()),
+                agent.wakeChannelSlugs());
     }
 
     private static String blankToNull(final String value) {

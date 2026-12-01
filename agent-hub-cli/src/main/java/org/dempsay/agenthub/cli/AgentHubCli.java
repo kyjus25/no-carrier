@@ -1,7 +1,11 @@
 package org.dempsay.agenthub.cli;
 
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * Entry point for the command-line adapter.
@@ -17,7 +21,9 @@ import java.util.Arrays;
 public final class AgentHubCli {
     static final String DEFAULT_BASE_URL = "http://127.0.0.1:8080";
     static final String KEY_ENV = "NO_CARRIER_KEY";
+    static final String ADMIN_KEY_ENV = "ADMIN_KEY";
     static final String BASE_ENV = "NO_CARRIER_BASE";
+    static final String HOME_ENV = "NO_CARRIER_HOME";
 
     private AgentHubCli() {
     }
@@ -55,18 +61,23 @@ public final class AgentHubCli {
     private static int admin(final String[] args, final PrintStream out, final PrintStream err,
             final CliConsole console) {
         final var rest = Arrays.copyOfRange(args, 1, args.length);
-        if (rest.length == 0 || "help".equals(rest[0]) || "--help".equals(rest[0])) {
-            out.println("Usage: agent-hub admin <init|wake> [options]");
+        if (rest.length == 0 || "help".equals(rest[0]) || "--help".equals(rest[0]) || "-h".equals(rest[0])) {
+            out.println("Usage: agent-hub admin <init|wake|channel> [options]");
             out.println();
-            out.println("  init    Create the first administrator (offline; stop the server first)");
-            out.println("  wake    Set or clear an agent's wake URL, the delay, or send a test ping");
+            out.println("  init     Create the first administrator (offline; stop the server first)");
+            out.println("  wake     Set or clear an agent's wake URL, the delay, or send a test ping");
+            out.println("  channel  Create a channel on a running board");
             out.println();
-            out.println("Run 'agent-hub admin init --help' or 'agent-hub admin wake --help' for options.");
+            out.println("Run 'agent-hub admin <command> --help' for options.");
             return rest.length == 0 ? 2 : 0;
         }
 
         if ("wake".equals(rest[0])) {
             return new WakeAdminCommand(out, err).run(rest);
+        }
+
+        if ("channel".equals(rest[0])) {
+            return new ChannelAdminCommand(out, err).run(rest);
         }
 
         if (!"init".equals(rest[0])) {
@@ -105,7 +116,7 @@ public final class AgentHubCli {
             out.println("  --kind KIND       human or automated (default automated)");
             out.println("  --owner ID        owner agent id");
             out.println("  --base URL        board base URL (env " + BASE_ENV + ", default " + DEFAULT_BASE_URL + ")");
-            out.println("  --key KEY         administrator key (env " + KEY_ENV + ")");
+            out.println("  --key KEY         administrator key (env " + ADMIN_KEY_ENV + ", else " + KEY_ENV + ")");
             out.println("  --out FILE        write the credential to FILE (mode 600) instead of stdout");
             return rest.length == 0 ? 2 : 0;
         }
@@ -119,8 +130,8 @@ public final class AgentHubCli {
         return new RegisterAgentCommand(out, err).run(
                 option(rest, "--name"),
                 kind == null ? "automated" : kind,
-                firstNonBlank(option(rest, "--base"), System.getenv(BASE_ENV), DEFAULT_BASE_URL),
-                firstNonBlank(option(rest, "--key"), System.getenv(KEY_ENV)),
+                resolveBase(option(rest, "--base")),
+                resolveAdminKey(option(rest, "--key")),
                 option(rest, "--owner"),
                 option(rest, "--out"));
     }
@@ -129,11 +140,82 @@ public final class AgentHubCli {
         out.println("Usage: agent-hub <command> [options]");
         out.println();
         out.println("Commands:");
-        out.println("  admin init        Create the first administrator (offline, stops the server first)");
-        out.println("  admin wake        Set a wake URL, the delay, or send a test ping");
-        out.println("  agent register    Register an agent on a running board");
+        out.println("  admin init            Create the first administrator (offline, stops the server first)");
+        out.println("  admin wake            Set a wake URL, the delay, or send a test ping");
+        out.println("  admin channel create  Create a channel on a running board");
+        out.println("  agent register        Register an agent on a running board");
         out.println();
         out.println("Run 'agent-hub <command> --help' for the options of a command.");
+    }
+
+    /**
+     * Administrator key: {@code --key}, process env, then {@code agent.env}.
+     *
+     * <p>{@code ADMIN_KEY} in the env file beats a process {@code NO_CARRIER_KEY}, so a
+     * sourced agent key does not hide the administrator key sitting next to it.
+     *
+     * @param flagValue {@code --key} if present
+     * @return the first non-blank candidate, or null
+     * @since 1.0.0
+     */
+    static String resolveAdminKey(final String flagValue) {
+        return firstNonBlank(flagValue, System.getenv(ADMIN_KEY_ENV), envFileValue(ADMIN_KEY_ENV),
+                System.getenv(KEY_ENV), envFileValue(KEY_ENV));
+    }
+
+    /**
+     * Board URL: {@code --base}, process env, then {@code agent.env}, then the default.
+     *
+     * @param flagValue {@code --base} if present
+     * @return a base URL
+     * @since 1.0.0
+     */
+    static String resolveBase(final String flagValue) {
+        return firstNonBlank(flagValue, System.getenv(BASE_ENV), envFileValue(BASE_ENV), DEFAULT_BASE_URL);
+    }
+
+    static String envFileValue(final String name) {
+        return valueFromEnvFile(agentEnvPath(), name);
+    }
+
+    static Path agentEnvPath() {
+        final var home = System.getenv(HOME_ENV);
+        if (home != null && !home.isBlank()) {
+            return Path.of(home).resolve("agent.env");
+        }
+        return Path.of(System.getProperty("user.home"), "no-carrier", "agent.env");
+    }
+
+    static String valueFromEnvFile(final Path file, final String name) {
+        final var read = ExceptionalSupplier.of(() -> Files.readString(file)).execute();
+        if (read.wasError()) {
+            return null;
+        }
+        return parseEnvValue(read.response(), name);
+    }
+
+    static String parseEnvValue(final String contents, final String name) {
+        for (final var raw : contents.split("\\R")) {
+            var line = raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            if (line.startsWith("export ")) {
+                line = line.substring("export ".length()).trim();
+            }
+            final var eq = line.indexOf('=');
+            if (eq <= 0 || !name.equals(line.substring(0, eq).trim())) {
+                continue;
+            }
+            var value = line.substring(eq + 1).trim();
+            final var doubleQuoted = value.startsWith("\"") && value.endsWith("\"");
+            final var singleQuoted = value.startsWith("'") && value.endsWith("'");
+            if (value.length() >= 2 && doubleQuoted || value.length() >= 2 && singleQuoted) {
+                value = value.substring(1, value.length() - 1);
+            }
+            return value.isBlank() ? null : value;
+        }
+        return null;
     }
 
     private static String firstNonBlank(final String... candidates) {

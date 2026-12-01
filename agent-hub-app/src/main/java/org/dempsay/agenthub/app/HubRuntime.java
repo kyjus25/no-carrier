@@ -58,7 +58,7 @@ public final class HubRuntime implements AutoCloseable {
             }
         }
 
-        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger).register();
+        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar()).register();
         http.start();
         return new HubRuntime(config, http, adminKey, pinger);
     }

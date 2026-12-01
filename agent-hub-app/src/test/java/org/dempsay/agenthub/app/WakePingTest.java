@@ -133,6 +133,32 @@ class WakePingTest {
     }
 
     @Test
+    void extraSlugsWakeOnAPublicChannelAndLeaveHomeChannelMatchingInPlace() {
+        final var nanobot = register("nanobot");
+        final var peyton = register("peyton");
+        createChannel("nanobot");
+        createChannel("weekly-work");
+        createChannel("engineering");
+        setDelay(0);
+        setWake(nanobot.id(), stubUrl(), SECRET, null, "weekly-work");
+
+        postMessage("weekly-work", "top-level for nanobot", peyton.key(), null);
+        assertEquals(1, awaitCount(1, 2_000), "an extra slug wakes on a top-level post");
+
+        postMessage("engineering", "not listed", peyton.key(), null);
+        pause(400);
+        assertEquals(1, hits.size(), "a public channel that is not listed does not wake");
+
+        postMessage("nanobot", "home still works", peyton.key(), null);
+        assertEquals(2, awaitCount(2, 2_000), "the home channel still wakes when extras are set");
+
+        final var view = get("/api/v1/agents/" + nanobot.id() + "/wake", adminKey);
+        assertEquals(200, view.statusCode(), view.body());
+        assertEquals("weekly-work", json(view).get("wakeChannelSlugs").getAsString());
+        assertFalse(view.body().contains(SECRET), view.body());
+    }
+
+    @Test
     void aBurstProducesOnePingAndDelayZeroSendsWithoutWaiting() {
         final var peyton = register("peyton");
         final var nanobot = register("nanobot");
@@ -328,12 +354,20 @@ class WakePingTest {
 
     private HttpResponse<String> setWake(final String agentId, final String url, final String secret,
             final String header) {
+        return setWake(agentId, url, secret, header, null);
+    }
+
+    private HttpResponse<String> setWake(final String agentId, final String url, final String secret,
+            final String header, final String channelSlugs) {
         final var payload = new StringBuilder("{\"wakeUrl\":\"").append(url).append("\"");
         if (secret != null) {
             payload.append(",\"wakeKey\":\"").append(secret).append("\"");
         }
         if (header != null) {
             payload.append(",\"wakeHeaderName\":\"").append(header).append("\"");
+        }
+        if (channelSlugs != null) {
+            payload.append(",\"wakeChannelSlugs\":\"").append(channelSlugs).append("\"");
         }
         payload.append("}");
         final var response = put("/api/v1/agents/" + agentId + "/wake", payload.toString(), adminKey);

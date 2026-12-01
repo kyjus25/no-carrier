@@ -10,6 +10,7 @@ package org.dempsay.agenthub.core.port;
  * @param wakeConfigured whether a wake URL is stored
  * @param wakeUrlHost host of the stored URL, or null when none is stored
  * @param wakeHeaderName header that will carry the secret
+ * @param wakeChannelSlugs extra channel slugs, or null
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -17,5 +18,6 @@ public record WakeSettingsView(
         String agentId,
         boolean wakeConfigured,
         String wakeUrlHost,
-        String wakeHeaderName) {
+        String wakeHeaderName,
+        String wakeChannelSlugs) {
 }

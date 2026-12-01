@@ -1,14 +1,23 @@
 package org.dempsay.agenthub.core.service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.dempsay.aether.api.access.AetherPrincipal;
+import org.dempsay.aether.api.store.AetherPersisted;
+import org.dempsay.aether.api.store.UpdateOptions;
+import org.dempsay.agenthub.api.model.AgentCredentialDto;
 import org.dempsay.agenthub.api.model.AgentCredentialDtoStore;
 import org.dempsay.agenthub.api.model.AgentDtoStore;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.BearerAuthPort;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * Default bearer token authentication service.
@@ -18,8 +27,12 @@ import org.dempsay.utils.exceptional.api.ExceptionalResponse;
  */
 public class BearerAuthService implements BearerAuthPort {
     private final AgentCredentialDtoStore credentialStore;
+
     private final AgentDtoStore agentStore;
+
     private final CredentialHashPort hashPort;
+
+    private final ConcurrentHashMap<String, CachedAuth> cache = new ConcurrentHashMap<>();
 
     public BearerAuthService(
             final AgentCredentialDtoStore credentialStore,
@@ -36,45 +49,117 @@ public class BearerAuthService implements BearerAuthPort {
             return ExceptionalResponse.failure();
         }
 
-        // Find credential by scanning all (in a real impl we'd have an index)
+        final var fingerprint = fingerprint(apiKey);
+        if (fingerprint != null) {
+            final var cached = cache.get(fingerprint);
+            if (cached != null) {
+                final var fromCache = principalIfStillValid(cached);
+                if (fromCache != null) {
+                    return ExceptionalResponse.success(fromCache);
+                }
+                cache.remove(fingerprint, cached);
+            }
+        }
+
         final var credResponse = credentialStore.list(e -> { }, AetherPrincipal.system());
         if (!credResponse.wasNoError()) {
             return ExceptionalResponse.failure();
         }
 
-        var foundCred = credResponse.response().stream()
-            .filter(c -> {
-                var match = hashPort.matches(apiKey, c.resource().keyHash());
-                return match.wasNoError() && match.response();
-            })
-            .findFirst();
-
-        if (foundCred.isEmpty()) {
+        AetherPersisted<AgentCredentialDto> matched = null;
+        for (final var persisted : credResponse.response()) {
+            final var candidate = persisted.resource();
+            if (!"active".equals(candidate.state())) {
+                continue;
+            }
+            final var match = hashPort.matches(apiKey, candidate.keyHash());
+            if (match.wasNoError() && Boolean.TRUE.equals(match.response())) {
+                matched = persisted;
+                break;
+            }
+        }
+        if (matched == null) {
             return ExceptionalResponse.failure();
         }
 
-        var cred = foundCred.get().resource();
-        
-        // Check credential state
-        if (!"active".equals(cred.state())) {
+        var cred = matched.resource();
+        final var principal = principalFor(cred);
+        if (principal == null) {
             return ExceptionalResponse.failure();
         }
 
-        // Get agent and check lifecycle state
+        if (hashPort.needsRehash(cred.keyHash())) {
+            final var refreshed = rehash(matched, apiKey);
+            if (refreshed != null) {
+                matched = refreshed;
+                cred = matched.resource();
+            }
+        }
+
+        if (fingerprint != null) {
+            cache.put(fingerprint, new CachedAuth(matched.metadata().id(), cred.keyHash(), principal));
+        }
+        return ExceptionalResponse.success(principal);
+    }
+
+    private AuthPrincipal principalIfStillValid(final CachedAuth cached) {
+        final var credResponse = credentialStore.read(e -> { }, AetherPrincipal.system(), cached.credentialId());
+        if (!credResponse.wasNoError()) {
+            return null;
+        }
+        final var cred = credResponse.response().resource();
+        if (!"active".equals(cred.state()) || !Objects.equals(cached.keyHash(), cred.keyHash())) {
+            return null;
+        }
+        return principalFor(cred);
+    }
+
+    private AuthPrincipal principalFor(final AgentCredentialDto cred) {
         final var agentResponse = agentStore.read(e -> { }, AetherPrincipal.system(), cred.agentId());
         if (!agentResponse.wasNoError()) {
-            return ExceptionalResponse.failure();
+            return null;
         }
-
-        var agent = agentResponse.response().resource();
+        final var agent = agentResponse.response().resource();
         if (!"active".equals(agent.lifecycleState())) {
-            return ExceptionalResponse.failure();
+            return null;
         }
+        return new AuthPrincipal(UUID.fromString(cred.agentId()), "admin".equalsIgnoreCase(agent.name()));
+    }
 
-        // Check if admin (for now, agent with specific name or first agent)
-        final boolean isAdmin = "admin".equalsIgnoreCase(agent.name());
-        final var principal = new AuthPrincipal(UUID.fromString(cred.agentId()), isAdmin);
-        
-        return ExceptionalResponse.success(principal);
+    private AetherPersisted<AgentCredentialDto> rehash(final AetherPersisted<AgentCredentialDto> matched,
+            final String apiKey) {
+        final var hashed = hashPort.hash(apiKey);
+        if (hashed.wasError()) {
+            return null;
+        }
+        final var current = matched.resource();
+        final var rewritten = new AgentCredentialDto(
+                current.agentId(),
+                hashed.response(),
+                current.label(),
+                current.lastUsedAt(),
+                current.expiresAt(),
+                current.revokedAt(),
+                current.state());
+        final var updated = credentialStore.update(e -> { }, AetherPrincipal.system(), matched.metadata().id(),
+                rewritten, matched.metadata().version(), UpdateOptions.defaults());
+        if (updated.wasNoError()) {
+            return updated.response();
+        }
+        return null;
+    }
+
+    private static String fingerprint(final String apiKey) {
+        final var digest = ExceptionalSupplier.of(() -> {
+            final var sha = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(sha.digest(apiKey.getBytes(StandardCharsets.UTF_8)));
+        }).execute();
+        if (digest.wasError()) {
+            return null;
+        }
+        return digest.response();
+    }
+
+    private record CachedAuth(String credentialId, String keyHash, AuthPrincipal principal) {
     }
 }

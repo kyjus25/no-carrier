@@ -161,6 +161,23 @@ final class BoardClient {
      */
     JsonElement setAgentWake(final String agentId, final String wakeUrl, final String wakeKey,
             final String wakeHeaderName) throws IOException {
+        return setAgentWake(agentId, wakeUrl, wakeKey, wakeHeaderName, null);
+    }
+
+    /**
+     * Stores a wake URL and optional extra channel slugs.
+     *
+     * @param agentId agent id
+     * @param wakeUrl http or https URL
+     * @param wakeKey secret, or null to leave it
+     * @param wakeHeaderName header name, or null to leave it
+     * @param wakeChannelSlugs extra slugs, or null to leave them
+     * @return the safe view, or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement setAgentWake(final String agentId, final String wakeUrl, final String wakeKey,
+            final String wakeHeaderName, final String wakeChannelSlugs) throws IOException {
         final var request = new JsonObject();
         request.addProperty("wakeUrl", wakeUrl);
         if (wakeKey != null) {
@@ -168,6 +185,9 @@ final class BoardClient {
         }
         if (wakeHeaderName != null) {
             request.addProperty("wakeHeaderName", wakeHeaderName);
+        }
+        if (wakeChannelSlugs != null) {
+            request.addProperty("wakeChannelSlugs", wakeChannelSlugs);
         }
         return put("/api/v1/agents/" + encode(agentId) + "/wake", request);
     }

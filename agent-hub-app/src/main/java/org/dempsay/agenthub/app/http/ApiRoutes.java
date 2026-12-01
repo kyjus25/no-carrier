@@ -4,6 +4,8 @@ import com.google.gson.JsonParseException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,6 +36,7 @@ import org.dempsay.agenthub.app.http.dto.UpdateWakeRequest;
 import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.service.MessageCursor;
+import org.dempsay.utils.exceptional.api.ExceptionalResource;
 
 /**
  * HTTP route handlers for the Agent Hub API.
@@ -61,19 +64,37 @@ public final class ApiRoutes {
     private final ChannelWakeups wakeups;
     private final WakePinger wakePinger;
 
+    private final Path mcpJar;
+
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
+        this(http, services, maxMessageSize, wakeups, wakePinger, null);
+    }
+
+    /**
+     * @param http adapter
+     * @param services graph
+     * @param maxMessageSize message size cap
+     * @param wakeups long-poll wakeups
+     * @param wakePinger outbound pinger
+     * @param mcpJar optional MCP exec jar published at {@code /agent-hub-mcp.jar}
+     * @since 1.0.0
+     */
+    public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
+            final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar) {
         this.http = http;
         this.services = services;
         this.maxMessageSize = maxMessageSize;
         this.wakeups = wakeups;
         this.wakePinger = wakePinger;
+        this.mcpJar = mcpJar;
     }
 
     public void register() {
         http.get("/health", context -> sendJson(context, 200, Map.of("status", "UP", "ready", true)));
         http.get("/index.html", this::handleConsole);
         http.get("/", this::handleConsole);
+        http.get("/agent-hub-mcp.jar", this::handleMcpJar);
 
         http.get("/api/v1/agents", this::handleListAgents);
         http.get("/api/v1/agents/me", this::handleWhoAmI);
@@ -118,6 +139,32 @@ public final class ApiRoutes {
             try (final var out = context.exchange().getResponseBody()) {
                 out.write(bytes);
             }
+        }
+    }
+
+    /**
+     * Serves the MCP exec jar for remote agents. No authentication: the jar contains no
+     * credentials. Missing file is 404 so a board without a published jar still starts.
+     */
+    private void handleMcpJar(final HttpAdapter.RequestContext context) throws IOException {
+        if (mcpJar == null || !Files.isRegularFile(mcpJar)) {
+            notFound(context, "MCP jar is not published on this board");
+            return;
+        }
+        final var sent = ExceptionalResource.of(() -> Files.newInputStream(mcpJar), in -> {
+            final var size = Files.size(mcpJar);
+            final var headers = context.exchange().getResponseHeaders();
+            headers.set("Content-Type", "application/java-archive");
+            headers.set("Content-Disposition", "attachment; filename=\"agent-hub-mcp.jar\"");
+            headers.set("Cache-Control", "no-store");
+            context.exchange().sendResponseHeaders(200, size);
+            try (final var out = context.exchange().getResponseBody()) {
+                in.transferTo(out);
+            }
+            return Boolean.TRUE;
+        }).execute();
+        if (sent.wasError()) {
+            notFound(context, "MCP jar is not published on this board");
         }
     }
 
@@ -225,6 +272,7 @@ public final class ApiRoutes {
                 isBlank(request.declaredStatus()) ? "offline" : request.declaredStatus(),
                 null,
                 "active",
+                null,
                 null,
                 null,
                 null));
@@ -363,6 +411,7 @@ public final class ApiRoutes {
         final var urlProblem = WakeRules.urlProblem(request.wakeUrl());
         final var keyProblem = WakeRules.keyProblem(request.wakeKey());
         final var headerProblem = WakeRules.headerProblem(request.wakeHeaderName());
+        final var slugsProblem = WakeRules.slugsProblem(request.wakeChannelSlugs());
         if (urlProblem != null) {
             violations.add(new ErrorResponse.Violation("wakeUrl", urlProblem));
         }
@@ -372,12 +421,15 @@ public final class ApiRoutes {
         if (headerProblem != null) {
             violations.add(new ErrorResponse.Violation("wakeHeaderName", headerProblem));
         }
+        if (slugsProblem != null) {
+            violations.add(new ErrorResponse.Violation("wakeChannelSlugs", slugsProblem));
+        }
         if (!violations.isEmpty()) {
             validationFailed(context, violations);
             return;
         }
         final var updated = services.wakeSettings().replace(agentId, request.wakeUrl(), request.wakeKey(),
-                request.wakeHeaderName());
+                request.wakeHeaderName(), request.wakeChannelSlugs());
         if (updated.wasError()) {
             serverError(context, "Failed to update wake settings");
             return;

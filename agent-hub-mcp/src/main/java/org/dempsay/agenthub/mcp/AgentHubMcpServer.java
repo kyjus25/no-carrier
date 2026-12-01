@@ -92,7 +92,8 @@ public final class AgentHubMcpServer {
                                 textArg(request, "agentId"),
                                 textArg(request, "wakeUrl"),
                                 optionalTextArg(request, "wakeKey"),
-                                optionalTextArg(request, "wakeHeaderName"))))
+                                optionalTextArg(request, "wakeHeaderName"),
+                                optionalTextArg(request, "wakeChannelSlugs"))))
                 .toolCall(tool(json, "clear_agent_wake"), (exchange, request) -> respond(
                         () -> client.clearAgentWake(textArg(request, "agentId"))))
                 .toolCall(tool(json, "get_wake_delay"), (exchange, request) -> respond(client::getWakeDelay))

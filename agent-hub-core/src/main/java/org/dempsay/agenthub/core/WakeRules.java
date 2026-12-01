@@ -1,6 +1,8 @@
 package org.dempsay.agenthub.core;
 
 import java.net.URI;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -22,7 +24,9 @@ public final class WakeRules {
 
     private static final int MAX_URL_LENGTH = 2048;
     private static final int MAX_KEY_LENGTH = 256;
+    private static final int MAX_SLUGS_LENGTH = 512;
     private static final Pattern HEADER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,63}");
+    private static final Pattern CHANNEL_SLUG = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
 
     private WakeRules() {
     }
@@ -83,6 +87,78 @@ public final class WakeRules {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns a problem with extra wake slugs, or null when they are acceptable.
+     *
+     * <p>Null and blank are acceptable: null means "leave the stored list alone" and blank
+     * means "clear it".
+     *
+     * @param wakeChannelSlugs comma-separated slugs
+     * @return problem text, or null when acceptable
+     * @since 1.0.0
+     */
+    public static String slugsProblem(final String wakeChannelSlugs) {
+        if (Objects.isNull(wakeChannelSlugs) || wakeChannelSlugs.isBlank()) {
+            return null;
+        }
+        if (wakeChannelSlugs.trim().length() > MAX_SLUGS_LENGTH) {
+            return "wakeChannelSlugs is too long";
+        }
+        for (final var raw : wakeChannelSlugs.split(",")) {
+            final var slug = raw.trim().toLowerCase(Locale.ROOT);
+            if (slug.isEmpty() || !CHANNEL_SLUG.matcher(slug).matches() || slug.length() > 64) {
+                return "wakeChannelSlugs must be comma-separated channel slugs";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Canonical comma-separated extra slugs, or null when none are stored.
+     *
+     * @param wakeChannelSlugs raw list
+     * @return lowercase unique slugs, or null
+     * @since 1.0.0
+     */
+    public static String normalizeSlugs(final String wakeChannelSlugs) {
+        if (Objects.isNull(wakeChannelSlugs) || wakeChannelSlugs.isBlank()) {
+            return null;
+        }
+        final var unique = new LinkedHashSet<String>();
+        for (final var raw : wakeChannelSlugs.split(",")) {
+            final var slug = raw.trim().toLowerCase(Locale.ROOT);
+            if (!slug.isEmpty()) {
+                unique.add(slug);
+            }
+        }
+        if (unique.isEmpty()) {
+            return null;
+        }
+        return String.join(",", unique);
+    }
+
+    /**
+     * Reports whether a channel slug is in the extra list.
+     *
+     * @param wakeChannelSlugs stored list
+     * @param channelSlug channel of the stored message
+     * @return true when the slug is listed
+     * @since 1.0.0
+     */
+    public static boolean matchesExtraSlug(final String wakeChannelSlugs, final String channelSlug) {
+        if (Objects.isNull(wakeChannelSlugs) || wakeChannelSlugs.isBlank()
+                || Objects.isNull(channelSlug) || channelSlug.isBlank()) {
+            return false;
+        }
+        final var wanted = channelSlug.trim();
+        for (final var raw : wakeChannelSlugs.split(",")) {
+            if (wanted.equalsIgnoreCase(raw.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

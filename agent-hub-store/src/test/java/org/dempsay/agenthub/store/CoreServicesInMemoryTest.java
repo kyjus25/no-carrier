@@ -162,6 +162,7 @@ class CoreServicesInMemoryTest {
         final var agentId = newAgentId(agent("test-bot"));
         final var created = credentialService.create(UUID.fromString(agentId), credential("doomed"), KEY).response();
 
+        assertTrue(auth.authenticate(KEY).wasNoError());
         final var revoked = credentialService.revoke(UUID.fromString(created.metadata().id()), "2026-09-29T12:00:00Z");
         assertTrue(revoked.wasNoError());
         assertEquals("revoked", revoked.response().resource().state());
@@ -189,6 +190,26 @@ class CoreServicesInMemoryTest {
         credentialService.create(UUID.fromString(agentId), credential("bootstrap"), KEY);
 
         assertTrue(auth.authenticate(KEY).response().isAdmin());
+    }
+
+    @Test
+    void successfulLoginRehashesWhenIterationCountDiffers() {
+        final var createHasher = new Pbkdf2CredentialHasher(2_000);
+        final var loginHasher = new Pbkdf2CredentialHasher(1_000);
+        final var createService = new CredentialServiceImpl(credentialStore, createHasher);
+        final var loginAuth = new BearerAuthService(credentialStore, agentStore, loginHasher);
+
+        final var agentId = newAgentId(agent("test-bot"));
+        assertTrue(createService.create(UUID.fromString(agentId), credential("test"), KEY).wasNoError());
+
+        final var before = credentialStore.list(error::set, AetherPrincipal.system()).response().get(0);
+        assertTrue(before.resource().keyHash().startsWith("pbkdf2-sha256/2000/"));
+
+        assertTrue(loginAuth.authenticate(KEY).wasNoError());
+
+        final var after = credentialStore.list(error::set, AetherPrincipal.system()).response().get(0);
+        assertTrue(after.resource().keyHash().startsWith("pbkdf2-sha256/1000/"));
+        assertTrue(loginAuth.authenticate(KEY).wasNoError());
     }
 
     @Test
@@ -456,7 +477,7 @@ class CoreServicesInMemoryTest {
 
     private AgentDto agent(final String name, final String lifecycleState) {
         return new AgentDto(name, "automated", null, null, null, null, "online", null,
-                lifecycleState, null, null, null);
+                lifecycleState, null, null, null, null);
     }
 
     private AgentCredentialDto credential(final String label) {

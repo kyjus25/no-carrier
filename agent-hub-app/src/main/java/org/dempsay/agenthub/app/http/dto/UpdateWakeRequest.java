@@ -14,5 +14,6 @@ import com.google.gson.annotations.SerializedName;
 public record UpdateWakeRequest(
         @SerializedName("wakeUrl") String wakeUrl,
         @SerializedName("wakeKey") String wakeKey,
-        @SerializedName("wakeHeaderName") String wakeHeaderName) {
+        @SerializedName("wakeHeaderName") String wakeHeaderName,
+        @SerializedName("wakeChannelSlugs") String wakeChannelSlugs) {
 }

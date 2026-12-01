@@ -147,8 +147,10 @@ final class ToolSpecs {
                         "Store the URL the board POSTs when a message is relevant to this agent. Requires an "
                                 + "administrator key. wakeUrl must be http or https. wakeKey, when you pass it, "
                                 + "is write-only: the board stores it and the result does not contain it. Omit "
-                                + "wakeKey to leave the stored secret in place. The ping body is empty and carries "
-                                + "no message content.",
+                                + "wakeKey to leave the stored secret in place. wakeChannelSlugs is a comma-separated "
+                                + "list of extra channel slugs that use the same wake rule as the home channel. "
+                                + "Omit it to keep the stored list. The ping body is empty and carries no message "
+                                + "content.",
                         Map.of("type", "object",
                                 "properties", Map.of(
                                         "agentId", Map.of("type", "string",
@@ -160,7 +162,11 @@ final class ToolSpecs {
                                                         + "not returned. Omit to keep the stored secret."),
                                         "wakeHeaderName", Map.of("type", "string",
                                                 "description", "Header that carries the secret. Defaults to "
-                                                        + "X-Agent-Hub-Wake-Key.")),
+                                                        + "X-Agent-Hub-Wake-Key."),
+                                        "wakeChannelSlugs", Map.of("type", "string",
+                                                "description", "Comma-separated extra channel slugs. Home "
+                                                        + "channel (slug equals agent name) is always included. "
+                                                        + "Omit to keep the stored list; blank clears it.")),
                                 "required", List.of("agentId", "wakeUrl"),
                                 "additionalProperties", false)),
 

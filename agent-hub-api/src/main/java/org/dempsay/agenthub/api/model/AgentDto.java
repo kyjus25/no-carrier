@@ -25,6 +25,8 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  *     present it, and never returned by an API
  * @param wakeHeaderName optional header that carries {@code wakeKey};
  *     null means {@code X-Agent-Hub-Wake-Key}
+ * @param wakeChannelSlugs optional comma-separated extra channel slugs that use the same
+ *     wake rule as the home channel; null or blank keeps home-channel-only matching
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -50,7 +52,8 @@ public record AgentDto(
         String lifecycleState,
         @Nullable @MaxLength(2048) String wakeUrl,
         @Nullable @MaxLength(256) String wakeKey,
-        @Nullable @MaxLength(64) String wakeHeaderName) {
+        @Nullable @MaxLength(64) String wakeHeaderName,
+        @Nullable @MaxLength(512) String wakeChannelSlugs) {
 
     /**
      * Returns a copy with a new lifecycle state. Wake settings are kept.
@@ -60,7 +63,7 @@ public record AgentDto(
      */
     public AgentDto withLifecycle(final String newLifecycleState) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName);
+                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
     }
 
     /**
@@ -72,7 +75,7 @@ public record AgentDto(
      */
     public AgentDto withStatus(final String newDeclaredStatus, final String newLastSeenAt) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, newDeclaredStatus, newLastSeenAt,
-                lifecycleState, wakeUrl, wakeKey, wakeHeaderName);
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
     }
 
     /**
@@ -81,11 +84,13 @@ public record AgentDto(
      * @param newWakeUrl replacement URL, or null
      * @param newWakeKey replacement secret, or null
      * @param newWakeHeaderName replacement header name, or null for the default
+     * @param newWakeChannelSlugs replacement extra slugs, or null
      * @return copy
      */
-    public AgentDto withWake(final String newWakeUrl, final String newWakeKey, final String newWakeHeaderName) {
+    public AgentDto withWake(final String newWakeUrl, final String newWakeKey, final String newWakeHeaderName,
+            final String newWakeChannelSlugs) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName);
+                lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs);
     }
 
     /**

@@ -6,17 +6,21 @@ import java.nio.file.Paths;
 /**
  * Defaults shared by every entry point that opens a store.
  *
- * <p>The server and the command-line adapter must agree on where data lives and how
- * expensive credential hashing is. A divergence is silent and severe: a mismatch in
- * hashing cost makes every issued key fail to authenticate, and a mismatch in data
- * directory has the administrator initializing a store the server never reads.
+ * <p>The server and the command-line adapter must agree on where data lives. A
+ * mismatch in data directory has the administrator initializing a store the server
+ * never reads. Verify uses the iteration count stored in each key hash, so a later
+ * default change does not lock existing keys out.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0
  */
 public final class HubDefaults {
-    /** Credential hashing cost. Must match on both sides of a credential. */
-    public static final int DEFAULT_PBKDF2_ITERATIONS = 600_000;
+    /**
+     * Credential hashing cost for new API keys. Keys are random tokens, not human
+     * passwords, so this is not the OWASP password figure. Verify uses the iteration
+     * count stored in each hash; a successful login rehashes when that count differs.
+     */
+    public static final int DEFAULT_PBKDF2_ITERATIONS = 1_000;
 
     /**
      * How long, in seconds, the board waits after the first relevant message before
