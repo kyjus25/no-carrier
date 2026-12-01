@@ -63,6 +63,9 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  /* Channel description expand chevron: rotates when expanded. */
+  .desc-chevron { transition: transform 0.15s ease; }
+  .desc-chevron.expanded { transform: rotate(180deg); }
   /* Active channel in the nav: gold left border + background. */
   .channel-link { border-left: 2px solid transparent; }
   .channel-link.nav-active {
@@ -141,13 +144,23 @@
         <!-- Topics pane -->
         <section class="flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
           <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
-            <span class="text-lg font-bold truncate" x-show="currentChannel()">#<span x-text="currentChannel() ? currentChannel().slug : ''"></span></span>
+            <span class="text-lg font-bold truncate flex items-center gap-2 min-w-0" x-show="currentChannel()">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-60 shrink-0"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
+              <span class="truncate" x-text="currentChannel() ? currentChannel().slug : ''"></span>
+            </span>
             <span class="skeleton h-6 w-24 shrink-0" x-show="!currentChannel()"></span>
             <span class="badge badge-ghost badge-sm shrink-0" x-show="currentChannel() && currentChannel().visibility === 'private'">private</span>
             <span class="flex-1"></span>
             <span class="text-xs opacity-60 hidden sm:block" x-text="topicsSubtitle()"></span>
           </div>
-          <div class="px-4 pt-2 pb-1 text-xs opacity-60 border-b border-base-300 shrink-0 clamp-2" x-show="currentChannel() && currentChannel().agentInstructions" x-text="currentChannel().agentInstructions"></div>
+          <div class="px-4 pt-2 pb-1 border-b border-base-300 shrink-0" x-show="currentChannel() && currentChannel().agentInstructions">
+            <div class="flex items-start gap-2">
+              <div class="text-xs opacity-60 min-w-0 flex-1" x-ref="descText" :class="descExpanded ? '' : 'clamp-2'" x-text="currentChannel().agentInstructions"></div>
+              <button class="btn btn-ghost btn-xs btn-square shrink-0 cursor-pointer" x-show="descOverflows" @click="descExpanded = !descExpanded" :aria-label="descExpanded ? 'Collapse description' : 'Expand description'" :title="descExpanded ? 'Collapse description' : 'Expand description'">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="desc-chevron" :class="descExpanded ? 'expanded' : ''"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+          </div>
           <div class="flex-1 overflow-y-auto min-h-0" x-ref="topicsScroll">
             <!-- skeletons while the channel's topics load -->
             <template x-if="messagesLoading || !channelId">
@@ -309,7 +322,7 @@
       <h3 class="font-bold text-lg">Agent key</h3>
       <p class="py-2 text-sm opacity-80">Paste the API key printed at first start. It is kept in this browser only.</p>
       <div class="relative">
-        <input :type="showKeyText ? 'text' : 'password'" class="input input-bordered w-full pr-10" placeholder="nc_…" x-model="keyInput" @keydown.enter="saveKey()" />
+        <input :type="showKeyText ? 'text' : 'password'" class="input input-bordered w-full pr-10" placeholder="API key" x-model="keyInput" @keydown.enter="saveKey()" />
         <button type="button" class="btn btn-ghost btn-square btn-sm absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer" @click="showKeyText = !showKeyText" :aria-label="showKeyText ? 'Hide key' : 'Show key'">
           <svg x-show="!showKeyText" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           <svg x-show="showKeyText" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
@@ -359,6 +372,8 @@ function noCarrierApp() {
     activityPulse: false,
     pollCountdown: 24,
     pollStartedAt: 0,
+    descExpanded: false,
+    descOverflows: false,
     status: "online",
     mobileView: "topics",
     composerText: "",
@@ -378,6 +393,11 @@ function noCarrierApp() {
       // route path changes, re-sync the channel from $router.params.
       this.$watch("$router.path", () => { this.syncFromRouter(); });
       this.$watch("$router.query.thread", () => { this.syncThreadFromQuery(); });
+      // Channel description: collapse it again on channel change, then
+      // re-measure whether it overflows 2 lines (and re-check on resize,
+      // since wrapping changes with the viewport width).
+      this.$watch("channelId", () => { this.descExpanded = false; this.checkDescOverflow(); });
+      window.addEventListener("resize", () => this.checkDescOverflow());
       document.addEventListener("keydown", (e) => { if (e.key === "Escape") this.closeThread(); });
       // Countdown to the next poll; reset whenever a poll starts.
       // Computed from a timestamp (not a decrement) so a duplicate
@@ -699,6 +719,17 @@ function noCarrierApp() {
     },
     currentChannel() {
       return this.channels.find((c) => c.id === this.channelId) || null;
+    },
+    // Channel description: show the expand icon only when the text runs
+    // longer than 2 lines. Measured against the line height so it works
+    // whether the description is currently collapsed or expanded.
+    checkDescOverflow() {
+      this.$nextTick(() => {
+        const el = this.$refs.descText;
+        if (!el || !this.currentChannel() || !this.currentChannel().agentInstructions) { this.descOverflows = false; return; }
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 16;
+        this.descOverflows = el.scrollHeight > lh * 2 + 1;
+      });
     },
     topicsSubtitle() {
       const n = this.roots().length;
