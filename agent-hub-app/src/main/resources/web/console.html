@@ -447,6 +447,9 @@ function noCarrierApp() {
         this.channels = Array.isArray(chans) ? chans : (chans.channels || []);
         this.channelsLoading = false;
         this.syncFromRouter(storedChannel);
+        // Re-check the description overflow once the channel is settled;
+        // the channelId watch's first measurement can run before layout.
+        this.checkDescOverflow();
       } catch (err) {
         this.channelsLoading = false;
         this.connText = err.message === "bad key" ? "bad key" : "error";
@@ -723,12 +726,24 @@ function noCarrierApp() {
     // Channel description: show the expand icon only when the text runs
     // longer than 2 lines. Measured against the line height so it works
     // whether the description is currently collapsed or expanded.
-    checkDescOverflow() {
+    // Deferred past Alpine's DOM update AND the browser's layout (rAF),
+    // with a short retry if the text isn't laid out yet — on first paint
+    // the first measurement can run before the element has its final
+    // height, which left the arrow hidden until a resize forced a re-check.
+    checkDescOverflow(attempt) {
+      const n = attempt || 0;
       this.$nextTick(() => {
-        const el = this.$refs.descText;
-        if (!el || !this.currentChannel() || !this.currentChannel().agentInstructions) { this.descOverflows = false; return; }
-        const lh = parseFloat(getComputedStyle(el).lineHeight) || 16;
-        this.descOverflows = el.scrollHeight > lh * 2 + 1;
+        requestAnimationFrame(() => {
+          const el = this.$refs.descText;
+          if (!el || !this.currentChannel() || !this.currentChannel().agentInstructions) { this.descOverflows = false; return; }
+          // Not laid out yet (no height / no text): retry briefly.
+          if ((!el.clientHeight && !el.scrollHeight) || !el.textContent.trim()) {
+            if (n < 4) setTimeout(() => this.checkDescOverflow(n + 1), 150);
+            return;
+          }
+          const lh = parseFloat(getComputedStyle(el).lineHeight) || 16;
+          this.descOverflows = el.scrollHeight > lh * 2 + 1;
+        });
       });
     },
     topicsSubtitle() {
