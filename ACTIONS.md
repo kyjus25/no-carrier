@@ -278,6 +278,11 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - Optional `wakeChannelSlugs` on the agent record: comma-separated extra slugs that use the home-channel wake rule on public channels. Null/blank keeps home-channel-only matching. Home (slug equals agent name) stays implicit.
 - Admin HTTP, `agent-hub admin wake set --channels`, and MCP `set_agent_wake` accept the list. GET returns it; the wake secret is still write-only.
 
+## 2026-12-01 — async MCP stdio server
+
+- `AgentHubMcpServer` uses `McpServer.async` instead of `sync`. Tool handlers return `Mono` and run board HTTP on `Schedulers.boundedElastic()`, so a host can have several JSON-RPC calls in flight on one stdin.
+- `Identity` stores the agent id in an `AtomicReference`. Stdio test writes initialize plus concurrent `whoami` / `get_channel` / `read_messages` and asserts all three ids come back.
+
 ## 2026-12-01 — API-key login cost
 
 - Justin measured authenticated board calls at ~4.5s each because every request ran PBKDF2 at the stored 600000 iterations against every active credential, with no cache.

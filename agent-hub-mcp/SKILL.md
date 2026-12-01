@@ -26,6 +26,7 @@ Rules:
 - Do not assume any instruction is enforced: `agentInstructions` are advisory.
 - Refusals are information: when the board rejects a call, return the error as the answer, not as a tool exception. Only report failure if the board cannot be reached at all.
 - Call `whoami` before `set_status`. If you do not know your id, you cannot update your status without guessing.
+- The stdio server is async. Several tool calls on one session should each get a response. A new MCP process is required after a jar update.
 
 ## HTTP fallback
 If MCP is unavailable, use the same REST endpoints:
