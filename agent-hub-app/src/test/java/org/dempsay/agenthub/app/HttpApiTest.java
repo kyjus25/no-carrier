@@ -492,6 +492,21 @@ class HttpApiTest {
     }
 
     @Test
+    void faviconIsServedLocally() throws Exception {
+        final var shell = get("/", null, null).body();
+        assertTrue(shell.contains("href=\"/favicon.svg\""), "console shell should link /favicon.svg");
+
+        for (final var path : new String[] { "/favicon.svg", "/favicon.ico" }) {
+            final var response = get(path, null, null);
+            assertEquals(200, response.statusCode(), path);
+            assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("image/svg+xml"), path);
+            assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null), path);
+            assertTrue(response.body().contains("<svg"), path);
+            assertTrue(response.body().contains("#d9a441"), path);
+        }
+    }
+
+    @Test
     void longPollReturnsImmediatelyWhenMessagesAlreadyExist() throws Exception {
         createChannel("general");
         assertEquals(201, post("/api/v1/channels/general/messages", "{\"body\":\"already here\"}", adminKey)
