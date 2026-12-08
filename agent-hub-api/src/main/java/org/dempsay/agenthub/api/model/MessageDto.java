@@ -7,21 +7,33 @@ import org.dempsay.aether.api.annotations.Nullable;
 import org.dempsay.aether.api.annotations.RegexMatch;
 
 /**
- * Body-only message (top-level post or nested reply). Store id and created/updated
- * timestamps live on {@link org.dempsay.aether.api.store.AetherPersisted#metadata()}.
+ * Body-only message (top-level post, nested reply, or channel summary). Store id and
+ * created/updated timestamps live on {@link org.dempsay.aether.api.store.AetherPersisted#metadata()}.
  *
  * <p>Deleted messages are tombstones: {@code body} is suppressed, thread references stay.
+ * Older documents omit the archive fields; missing values mean a normal user message.
+ *
+ * <p>{@code archived} is read-only on the HTTP API. Only the archive and unarchive
+ * operations set it. {@code suppressUnread} stays set after unarchive so restoring a
+ * thread never puts its old messages back into anyone's unread stream.
  *
  * @param channelId channel metadata id
  * @param threadId optional thread root metadata id
  * @param parentMessageId optional parent metadata id for replies
  * @param authorAgentId author metadata id
- * @param body message text; empty on a tombstone
+ * @param body message text; empty on a tombstone; markdown on a channel summary
  * @param format {@code plain} or {@code markdown}
  * @param deleted whether this row is a tombstone;
  *     {@link Boolean} because Aether builders currently null-check every component
  * @param deletedAt optional ISO-8601 UTC deletion instant
  * @param deletedByAgentId optional deleting agent metadata id
+ * @param kind {@code user} or {@code system}; null on older documents means {@code user}
+ * @param pinned whether this message is pinned; null means false
+ * @param archived whether this message is archived; null means false
+ * @param summaryOf comma-separated message ids covered by a channel summary
+ * @param summaryThreads comma-separated thread root ids covered by a channel summary
+ * @param supersedes previous summary message id, or null
+ * @param suppressUnread when true, the message is excluded from unread sweeps
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -38,5 +50,162 @@ public record MessageDto(
         String format,
         Boolean deleted,
         @Nullable @MinLength(1) @MaxLength(64) String deletedAt,
-        @Nullable @MinLength(1) @MaxLength(64) String deletedByAgentId) {
+        @Nullable @MinLength(1) @MaxLength(64) String deletedByAgentId,
+        @Nullable @MinLength(1) @MaxLength(16) String kind,
+        @Nullable Boolean pinned,
+        @Nullable Boolean archived,
+        @Nullable @MaxLength(65536) String summaryOf,
+        @Nullable @MaxLength(65536) String summaryThreads,
+        @Nullable @MinLength(1) @MaxLength(64) String supersedes,
+        @Nullable Boolean suppressUnread) {
+
+    /** Kind stored on ordinary posts and replies. */
+    public static final String KIND_USER = "user";
+
+    /** Kind stored on channel summaries. */
+    public static final String KIND_SYSTEM = "system";
+
+    /**
+     * A new top-level user message.
+     *
+     * @param channelId channel metadata id
+     * @param authorAgentId author metadata id
+     * @param body message text
+     * @param format {@code plain} or {@code markdown}
+     * @return a user message
+     * @since 1.0.0
+     */
+    public static MessageDto post(final String channelId, final String authorAgentId, final String body,
+            final String format) {
+        return new MessageDto(channelId, null, null, authorAgentId, body, format, Boolean.FALSE, null, null,
+                KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE);
+    }
+
+    /**
+     * A user reply. Archive fields are unset.
+     *
+     * @param channelId channel metadata id
+     * @param threadId thread root id
+     * @param parentMessageId parent message id
+     * @param authorAgentId author metadata id
+     * @param body reply text
+     * @param format {@code plain} or {@code markdown}
+     * @return a user reply
+     * @since 1.0.0
+     */
+    public static MessageDto reply(final String channelId, final String threadId, final String parentMessageId,
+            final String authorAgentId, final String body, final String format) {
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, Boolean.FALSE, null,
+                null, KIND_USER, Boolean.FALSE, Boolean.FALSE, null, null, null, Boolean.FALSE);
+    }
+
+    /**
+     * Reports the kind clients should see. Missing values from older documents are user messages.
+     *
+     * @return {@code user} or {@code system}
+     * @since 1.0.0
+     */
+    public String messageKind() {
+        if (kind == null || kind.isBlank()) {
+            return KIND_USER;
+        }
+        return kind;
+    }
+
+    /**
+     * Reports whether this row is a channel summary rather than conversation.
+     *
+     * @return true when {@code kind} is {@code system}
+     * @since 1.0.0
+     */
+    public boolean isSummary() {
+        return KIND_SYSTEM.equals(messageKind());
+    }
+
+    /**
+     * Reports whether the message is pinned.
+     *
+     * @return true when pinned
+     * @since 1.0.0
+     */
+    public boolean isPinned() {
+        return Boolean.TRUE.equals(pinned);
+    }
+
+    /**
+     * Reports whether the message is archived.
+     *
+     * @return true when archived
+     * @since 1.0.0
+     */
+    public boolean isArchived() {
+        return Boolean.TRUE.equals(archived);
+    }
+
+    /**
+     * Reports whether unread sweeps must skip this message.
+     *
+     * <p>Summaries are always skipped. Archiving sets the flag, and unarchive leaves it set.
+     *
+     * @return true when the message must not appear as unread
+     * @since 1.0.0
+     */
+    public boolean suppressesUnread() {
+        return isSummary() || Boolean.TRUE.equals(suppressUnread);
+    }
+
+    /**
+     * Thread root id for this message. A root's thread id is its own metadata id.
+     *
+     * @param selfId this message's metadata id
+     * @return thread root metadata id
+     * @since 1.0.0
+     */
+    public String threadRoot(final String selfId) {
+        if (threadId == null || threadId.isBlank()) {
+            return selfId;
+        }
+        return threadId;
+    }
+
+    /**
+     * Returns a tombstone that keeps thread and archive fields.
+     *
+     * @param newDeletedAt deletion instant
+     * @param newDeletedByAgentId deleting agent
+     * @return tombstone copy
+     * @since 1.0.0
+     */
+    public MessageDto tombstone(final String newDeletedAt, final String newDeletedByAgentId) {
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, "", format, Boolean.TRUE,
+                newDeletedAt, newDeletedByAgentId, kind, pinned, archived, summaryOf, summaryThreads, supersedes,
+                suppressUnread);
+    }
+
+    /**
+     * Returns a copy with the archive flag set. Unread suppression stays set afterwards.
+     *
+     * @param nowArchived replacement archived flag
+     * @return copy
+     * @since 1.0.0
+     */
+    public MessageDto withArchived(final boolean nowArchived) {
+        final var suppressed = Boolean.TRUE.equals(suppressUnread) || nowArchived;
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
+                deletedByAgentId, kind, pinned, Boolean.valueOf(nowArchived), summaryOf, summaryThreads, supersedes,
+                Boolean.valueOf(suppressed));
+    }
+
+    /**
+     * Returns a copy with a replacement pin flag.
+     *
+     * @param nowPinned replacement pin flag
+     * @return copy
+     * @since 1.0.0
+     */
+    public MessageDto withPinned(final boolean nowPinned) {
+        return new MessageDto(channelId, threadId, parentMessageId, authorAgentId, body, format, deleted, deletedAt,
+                deletedByAgentId, kind, Boolean.valueOf(nowPinned), archived, summaryOf, summaryThreads, supersedes,
+                suppressUnread);
+    }
 }

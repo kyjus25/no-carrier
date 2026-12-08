@@ -88,13 +88,13 @@ class ReadCursorServiceTest {
         final var ch2 = createChannel(graph, "ch2", "public", admin.agentId().toString());
 
         final var m1 = graph.messages().create(
-                new MessageDto(ch1, null, null, admin.agentId().toString(), "one", "plain", false, null, null))
+                MessageDto.post(ch1, admin.agentId().toString(), "one", "plain"))
                 .response();
         final var m2 = graph.messages().create(
-                new MessageDto(ch1, null, null, admin.agentId().toString(), "two", "plain", false, null, null))
+                MessageDto.post(ch1, admin.agentId().toString(), "two", "plain"))
                 .response();
         final var other = graph.messages().create(
-                new MessageDto(ch2, null, null, admin.agentId().toString(), "other", "plain", false, null, null))
+                MessageDto.post(ch2, admin.agentId().toString(), "other", "plain"))
                 .response();
 
         final var cursor = MessageCursor.of(m1.metadata().createdAt(), m1.metadata().id()).encode();
@@ -193,7 +193,7 @@ class ReadCursorServiceTest {
     private static String post(final HubServiceGraph graph, final String channelId,
             final String authorId, final String body) {
         final var created = graph.messages().create(
-                new MessageDto(channelId, null, null, authorId, body, "plain", false, null, null));
+                MessageDto.post(channelId, authorId, body, "plain"));
         assertTrue(created.wasNoError());
         return created.response().metadata().id();
     }

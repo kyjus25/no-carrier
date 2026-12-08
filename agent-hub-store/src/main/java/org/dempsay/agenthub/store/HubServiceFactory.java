@@ -4,8 +4,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 
 import org.dempsay.agenthub.api.model.AgentCredentialDtoStore;
+import org.dempsay.agenthub.api.model.ArchiveAuditDtoStore;
 import org.dempsay.agenthub.api.model.AgentDtoStore;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.api.model.HubSettingsDtoStore;
@@ -13,6 +15,9 @@ import org.dempsay.agenthub.api.model.MessageDtoStore;
 import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.agenthub.core.service.AgentRegistryService;
+import org.dempsay.agenthub.core.service.ArchiveService;
+import org.dempsay.agenthub.core.service.IndexedMessageAccess;
+import org.dempsay.agenthub.core.service.MemoryMessageVisibilityIndex;
 import org.dempsay.agenthub.core.service.AuthorizationService;
 import org.dempsay.agenthub.core.service.BearerAuthService;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
@@ -23,6 +28,7 @@ import org.dempsay.agenthub.core.service.ReadCursorService;
 import org.dempsay.agenthub.core.service.WakeSettingsService;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.store.fs.FsAgentCredentialDtoStore;
+import org.dempsay.agenthub.store.fs.FsArchiveAuditDtoStore;
 import org.dempsay.agenthub.store.fs.FsAgentDtoStore;
 import org.dempsay.agenthub.store.fs.FsChannelDtoStore;
 import org.dempsay.agenthub.store.fs.FsHubSettingsDtoStore;
@@ -30,11 +36,13 @@ import org.dempsay.agenthub.store.fs.FsMessageDtoStore;
 import org.dempsay.agenthub.store.fs.FsReadCursorDtoStore;
 import org.dempsay.agenthub.store.hash.Pbkdf2CredentialHasher;
 import org.dempsay.agenthub.store.memory.MemoryAgentCredentialDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryArchiveAuditDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryAgentDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryMessageDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryReadCursorDtoStore;
+import org.dempsay.agenthub.store.index.FilesystemMessageVisibilityIndex;
 
 /**
  * Builds the service graph, choosing memory or filesystem stores.
@@ -76,6 +84,16 @@ public final class HubServiceFactory {
         final ReadCursorDtoStore readCursorStore = persistent
                 ? new FsReadCursorDtoStore(dataDir)
                 : new MemoryReadCursorDtoStore();
+        final ArchiveAuditDtoStore auditStore = persistent
+                ? new FsArchiveAuditDtoStore(dataDir)
+                : new MemoryArchiveAuditDtoStore();
+        final var index = persistent
+                ? new FilesystemMessageVisibilityIndex(dataDir)
+                : new MemoryMessageVisibilityIndex();
+        final var messagesAccess = new IndexedMessageAccess(messageStore, index);
+        if (messagesAccess.reconcileIfNeeded().wasError()) {
+            throw new IllegalStateException("Unable to build the message visibility index");
+        }
 
         final CredentialHashPort hasher = new Pbkdf2CredentialHasher(pbkdf2Iterations);
         final var agents = new AgentRegistryService(agentStore);
@@ -90,13 +108,14 @@ public final class HubServiceFactory {
                 agents,
                 credentials,
                 channels,
-                new MessageService(messageStore, notifications),
+                new MessageService(messagesAccess, notifications),
                 new BearerAuthService(credentialStore, agentStore, hasher),
                 authorization,
                 notifications,
                 new BootstrapCredentialService(agents, credentials),
                 new WakeSettingsService(agents, settingsStore),
-                new ReadCursorService(readCursorStore, messageStore, channels, authorization));
+                new ReadCursorService(readCursorStore, messagesAccess, channels, authorization),
+                new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()));
     }
 
     private static void createDirectories(final Path dataDir) {

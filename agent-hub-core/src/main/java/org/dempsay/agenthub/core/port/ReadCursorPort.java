@@ -31,6 +31,22 @@ public interface ReadCursorPort {
     ExceptionalResponse<UnreadSummary> unread(AuthPrincipal principal, String after, int limitPerChannel);
 
     /**
+     * Returns unread messages, optionally including archived ones.
+     *
+     * <p>Summaries never appear. Archived messages appear only when {@code includeArchived} is true.
+     * Messages that were archived and later restored stay out of the unread stream.
+     *
+     * @param principal calling agent
+     * @param after optional exclusive lower bound overriding stored cursors
+     * @param limitPerChannel max messages per channel (default 50, max 100)
+     * @param includeArchived when true, archived messages are included
+     * @return unread summary or failure when {@code after} is invalid or stores fail
+     * @since 1.0.0
+     */
+    ExceptionalResponse<UnreadSummary> unread(AuthPrincipal principal, String after, int limitPerChannel,
+            boolean includeArchived);
+
+    /**
      * Advances the caller's read cursor for one channel monotonically.
      *
      * @param principal calling agent

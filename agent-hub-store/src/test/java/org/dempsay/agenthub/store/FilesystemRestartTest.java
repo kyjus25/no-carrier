@@ -41,14 +41,14 @@ class FilesystemRestartTest {
         error = new AtomicReference<>();
         bind(root);
 
-        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null))
+        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
                 .response().metadata().id();
-        final var rootId = messages.create(new MessageDto(channelId, null, null, agentId, "Welcome to no-carrier", "plain", false, null, null))
+        final var rootId = messages.create(MessageDto.post(channelId, agentId, "Welcome to no-carrier", "plain"))
                 .response().metadata().id();
-        messages.reply(new MessageDto(channelId, null, rootId, agentId, "First reply", "plain", false, null, null));
-        messages.create(new MessageDto(channelId, null, null, agentId, "Second post", "plain", false, null, null));
+        messages.reply(MessageDto.reply(channelId, rootId, rootId, agentId, "First reply", "plain"));
+        messages.create(MessageDto.post(channelId, agentId, "Second post", "plain"));
 
         bind(root);
 
@@ -74,11 +74,11 @@ class FilesystemRestartTest {
         error = new AtomicReference<>();
         bind(root);
 
-        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null))
+        final var agentId = agents.create(new AgentDto("sysop", "human", null, null, null, null, "online", null, "active", null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
                 .response().metadata().id();
-        final var messageId = messages.create(new MessageDto(channelId, null, null, agentId, "Oops", "plain", false, null, null))
+        final var messageId = messages.create(MessageDto.post(channelId, agentId, "Oops", "plain"))
                 .response().metadata().id();
 
         assertTrue(messages.delete(UUID.fromString(messageId), agentId, "2026-09-29T12:00:00Z").wasNoError());
