@@ -136,6 +136,52 @@ class ReadCursorServiceTest {
         assertEquals(m2, unread.response().channels().get(0).messages().get(0).metadata().id());
     }
 
+    @Test
+    void unreadRejectsPrivateMessageUuidAfterSlicesOldestUnreadAndRejectsForgedCursorTimestamp() {
+        final var graph = HubServiceFactory.create(false, null, HubDefaults.DEFAULT_PBKDF2_ITERATIONS,
+                new NoOpNotificationPort());
+        final var admin = new AuthPrincipal(UUID.randomUUID(), true);
+        final var alice = new AuthPrincipal(UUID.randomUUID(), false);
+        final var publicId = createChannel(graph, "general", "public", admin.agentId().toString());
+        final var privateId = createChannel(graph, "secret", "private", admin.agentId().toString());
+
+        final var secretMsg = post(graph, privateId, admin.agentId().toString(), "top secret");
+        assertTrue(graph.readCursors().unread(alice, secretMsg, 50).wasError(),
+                "non-admin must not probe private-channel message UUIDs via unread?after=");
+
+        final var m1 = post(graph, publicId, admin.agentId().toString(), "m1");
+        final var m2 = post(graph, publicId, admin.agentId().toString(), "m2");
+        final var m3 = post(graph, publicId, admin.agentId().toString(), "m3");
+        final var m4 = post(graph, publicId, admin.agentId().toString(), "m4");
+        final var m5 = post(graph, publicId, admin.agentId().toString(), "m5");
+
+        // Unread with limit=2 must return oldest unread page [m2, m1] with hasMore=true so nothing is skipped.
+        final var page1 = graph.readCursors().unread(alice, null, 2).response();
+        assertEquals(2, page1.totalUnread());
+        assertTrue(page1.channels().get(0).hasMore());
+        assertEquals(m2, page1.channels().get(0).newestMessageId());
+        assertEquals(m1, page1.channels().get(0).messages().get(1).metadata().id());
+
+        // Forging a far-future timestamp in a cursor token for m2 must store m2's real persisted timestamp.
+        final var forgedCursor = MessageCursor.of(java.time.Instant.parse("2099-01-01T00:00:00Z"), m2).encode();
+        assertTrue(graph.readCursors().markRead(alice, publicId, forgedCursor).wasNoError());
+
+        final var page2 = graph.readCursors().unread(alice, null, 2).response();
+        assertEquals(2, page2.totalUnread(), "forged future cursor must not wedge later unread messages");
+        assertTrue(page2.channels().get(0).hasMore());
+        assertEquals(m4, page2.channels().get(0).newestMessageId());
+        assertEquals(m3, page2.channels().get(0).messages().get(1).metadata().id());
+
+        assertTrue(graph.readCursors().markRead(alice, publicId, m4).wasNoError());
+        final var page3 = graph.readCursors().unread(alice, null, 2).response();
+        assertEquals(1, page3.totalUnread());
+        assertEquals(false, page3.channels().get(0).hasMore());
+        assertEquals(m5, page3.channels().get(0).newestMessageId());
+
+        // RFC 3339 numeric offset (+00:00) is accepted.
+        assertTrue(graph.readCursors().unread(alice, "2020-01-01T00:00:00+00:00", 50).wasNoError());
+    }
+
     private static String createChannel(final HubServiceGraph graph, final String slug,
             final String visibility, final String creatorId) {
         final var created = graph.channels().create(

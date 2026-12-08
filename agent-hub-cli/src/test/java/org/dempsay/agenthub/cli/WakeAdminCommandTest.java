@@ -84,11 +84,20 @@ class WakeAdminCommandTest {
                     "--cooldown", "9999", "--base", base, "--key", adminKey);
             assertEquals(2, badCooldown.exit(), badCooldown.out());
 
+            final var bothFlags = cli("admin", "wake", "set", "--agent", agentId, "--url", url,
+                    "--cooldown", "60", "--clear-cooldown", "--base", base, "--key", adminKey);
+            assertEquals(2, bothFlags.exit(), bothFlags.out());
+
             final var show = cli("admin", "wake", "show", "--agent", agentId, "--base", base, "--key", adminKey);
             assertEquals(0, show.exit(), show.err());
             assertTrue(show.out().contains("wakeCooldownSeconds: 120"), show.out());
             assertFalse(show.out().contains(SECRET));
             assertFalse(show.err().contains(SECRET));
+
+            final var clearCooldown = cli("admin", "wake", "set", "--agent", agentId, "--url", url,
+                    "--clear-cooldown", "--base", base, "--key", adminKey);
+            assertEquals(0, clearCooldown.exit(), clearCooldown.err());
+            assertFalse(clearCooldown.out().contains("wakeCooldownSeconds"), clearCooldown.out());
 
             final var tested = cli("admin", "wake", "test", "--agent", agentId, "--base", base, "--key", adminKey);
             assertEquals(0, tested.exit(), tested.err());

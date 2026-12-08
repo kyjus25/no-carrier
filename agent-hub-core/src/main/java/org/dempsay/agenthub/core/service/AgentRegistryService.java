@@ -53,75 +53,41 @@ public class AgentRegistryService implements AgentRegistryPort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateLifecycle(final UUID agentId, final String lifecycleState) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
-        if (!response.wasNoError()) {
-            return ExceptionalResponse.failure();
-        }
-
-        var agent = response.response().resource();
-        var updated = agent.withLifecycle(lifecycleState);
-
-        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
-                updated, response.response().metadata().version(), UpdateOptions.defaults());
-        if (updateResponse.wasNoError()) {
-            return ExceptionalResponse.success(updateResponse.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
+        return updateWithRetry(agentId, agent -> agent.withLifecycle(lifecycleState));
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateStatus(final UUID agentId, final String declaredStatus, final String lastSeenAt) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
-        if (!response.wasNoError()) {
-            return ExceptionalResponse.failure();
-        }
-
-        var agent = response.response().resource();
-        var updated = agent.withStatus(declaredStatus, lastSeenAt);
-
-        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
-                updated, response.response().metadata().version(), UpdateOptions.defaults());
-        if (updateResponse.wasNoError()) {
-            return ExceptionalResponse.success(updateResponse.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
+        return updateWithRetry(agentId, agent -> agent.withStatus(declaredStatus, lastSeenAt));
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(final UUID agentId, final String wakeUrl,
             final String wakeKey, final String wakeHeaderName, final String wakeChannelSlugs) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
-        if (!response.wasNoError()) {
-            return ExceptionalResponse.failure();
-        }
-
-        final var updated = response.response().resource().withWake(wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
-        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
-                updated, response.response().metadata().version(), UpdateOptions.defaults());
-        if (updateResponse.wasNoError()) {
-            return ExceptionalResponse.success(updateResponse.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
+        return updateWithRetry(agentId, agent -> agent.withWake(wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs));
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(final UUID agentId, final String wakeUrl,
             final String wakeKey, final String wakeHeaderName, final String wakeChannelSlugs,
             final Integer wakeCooldownSeconds) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
-        if (!response.wasNoError()) {
-            return ExceptionalResponse.failure();
-        }
+        return updateWithRetry(agentId, agent -> agent.withWake(
+                wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds));
+    }
 
-        final var updated = response.response().resource().withWake(
-                wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds);
-        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
-                updated, response.response().metadata().version(), UpdateOptions.defaults());
-        if (updateResponse.wasNoError()) {
-            return ExceptionalResponse.success(updateResponse.response());
+    private ExceptionalResponse<AetherPersisted<AgentDto>> updateWithRetry(final UUID agentId,
+            final java.util.function.UnaryOperator<AgentDto> mutator) {
+        for (int attempt = 0; attempt < SEQ_RETRY_LIMIT; attempt++) {
+            final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
+            if (!response.wasNoError()) {
+                return ExceptionalResponse.failure();
+            }
+            final var updated = mutator.apply(response.response().resource());
+            final var saved = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
+                    updated, response.response().metadata().version(), UpdateOptions.defaults());
+            if (saved.wasNoError()) {
+                return ExceptionalResponse.success(saved.response());
+            }
         }
         return ExceptionalResponse.failure();
     }

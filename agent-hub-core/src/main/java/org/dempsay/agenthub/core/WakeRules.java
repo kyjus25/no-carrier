@@ -28,7 +28,8 @@ public final class WakeRules {
     private static final int MAX_SLUGS_LENGTH = 512;
     private static final Pattern HEADER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,63}");
     private static final Pattern CHANNEL_SLUG = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
-    private static final Pattern MENTION = Pattern.compile("(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9][A-Za-z0-9_.-]{0,99})");
+    private static final Pattern MENTION = Pattern.compile(
+            "(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?)");
 
     private WakeRules() {
     }

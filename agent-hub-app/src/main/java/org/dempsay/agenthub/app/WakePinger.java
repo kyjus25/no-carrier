@@ -135,6 +135,22 @@ public final class WakePinger implements AutoCloseable {
         return sendPayload(agentId, "{}");
     }
 
+    /**
+     * Cancels and discards any pending debounced wake for {@code agentId}.
+     *
+     * @param agentId agent id
+     * @since 1.0.0
+     */
+    public void cancel(final String agentId) {
+        if (Objects.isNull(agentId) || agentId.isBlank()) {
+            return;
+        }
+        final var removed = pending.remove(agentId);
+        if (Objects.nonNull(removed) && Objects.nonNull(removed.future)) {
+            removed.future.cancel(false);
+        }
+    }
+
     @Override
     public void close() {
         scheduler.shutdownNow();

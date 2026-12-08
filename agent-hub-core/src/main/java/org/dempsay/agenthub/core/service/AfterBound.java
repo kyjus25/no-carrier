@@ -1,6 +1,7 @@
 package org.dempsay.agenthub.core.service;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
@@ -93,7 +94,7 @@ public final class AfterBound {
                     MessageCursor.of(persisted.metadata().createdAt(), persisted.metadata().id())));
         }
 
-        final var asInstant = ExceptionalSupplier.of(() -> Instant.parse(trimmed)).execute();
+        final var asInstant = ExceptionalSupplier.of(() -> OffsetDateTime.parse(trimmed).toInstant()).execute();
         if (asInstant.wasNoError()) {
             return ExceptionalResponse.success(ofInstant(asInstant.response()));
         }

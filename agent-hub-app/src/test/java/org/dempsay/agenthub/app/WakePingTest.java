@@ -530,6 +530,31 @@ class WakePingTest {
         assertEquals(200, response.statusCode(), response.body());
     }
 
+    @Test
+    void privateChannelDoesNotWakeNonAdminEvenOnHomeSlugAndDeleteCancelsPendingWake() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        final var createdPrivate = post("/api/v1/channels",
+                "{\"slug\":\"peyton\",\"name\":\"Private Peyton\",\"visibility\":\"private\"}", adminKey);
+        assertEquals(201, createdPrivate.statusCode(), createdPrivate.body());
+        createChannel("weekly-work");
+        setDelay(0);
+        setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work");
+
+        // Admin posts in private channel whose slug matches peyton's name: must NOT wake non-admin peyton.
+        postMessage("peyton", "private admin note", adminKey, null);
+        pause(400);
+        assertEquals(0, hits.size(), "private channel activity must never wake non-admin agents");
+
+        // Schedule a delayed wake, clear wake via DELETE, and re-set: pre-clear wake must be cancelled.
+        setDelay(2);
+        postMessage("weekly-work", "before clear", nanobot.key(), null);
+        assertEquals(200, delete("/api/v1/agents/" + peyton.id() + "/wake", adminKey).statusCode());
+        setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work");
+        pause(2_400);
+        assertEquals(0, hits.size(), "DELETE /wake must cancel any pending debounced wake");
+    }
+
     private String stubUrl() {
         return "http://127.0.0.1:" + stub.getAddress().getPort() + "/wake";
     }

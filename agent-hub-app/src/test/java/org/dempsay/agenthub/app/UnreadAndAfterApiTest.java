@@ -83,6 +83,26 @@ class UnreadAndAfterApiTest {
         final var byTimestamp = array(get("/api/v1/channels/general/messages?after=" + encode(beforeBoth), alice.key()));
         assertEquals(2, byTimestamp.size());
 
+        // RFC 3339 numeric offset (+00:00) is accepted.
+        final var byOffset = array(get(
+                "/api/v1/channels/general/messages?after=" + encode("2020-01-01T00:00:00+00:00"), alice.key()));
+        assertEquals(2, byOffset.size());
+
+        // Forward pagination with limit < unread count returns oldest unread page first so nothing is skipped.
+        final var m3 = postMessage("general", "three", adminKey);
+        final var m4 = postMessage("general", "four", adminKey);
+        final var page1 = array(get(
+                "/api/v1/channels/general/messages?after=" + encode(m1.cursor()) + "&limit=2", alice.key()));
+        assertEquals(2, page1.size());
+        assertEquals(m3.id(), page1.get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals(m2.id(), page1.get(1).getAsJsonObject().get("id").getAsString());
+        final var page2 = array(get(
+                "/api/v1/channels/general/messages?after="
+                        + encode(page1.get(0).getAsJsonObject().get("cursor").getAsString()) + "&limit=2",
+                alice.key()));
+        assertEquals(1, page2.size());
+        assertEquals(m4.id(), page2.get(0).getAsJsonObject().get("id").getAsString());
+
         // Unknown UUID, wrong-channel UUID, and malformed token must fail with 422.
         assertEquals(422, get("/api/v1/channels/general/messages?after=" + UUID.randomUUID(), alice.key()).statusCode());
         assertEquals(422, get("/api/v1/channels/general/messages?after=" + otherMsg.id(), alice.key()).statusCode());
@@ -100,7 +120,14 @@ class UnreadAndAfterApiTest {
         final var g1 = postMessage("general", "g1", adminKey);
         final var g2 = postMessage("general", "g2", adminKey);
         final var h1 = postMessage("heed", "h1", adminKey);
-        postMessage("secret", "classified", adminKey);
+        final var secretMsg = postMessage("secret", "classified", adminKey);
+
+        // Non-admin probing a private-channel message UUID via unread?after= gets 422 (no oracle).
+        assertEquals(422, get("/api/v1/agents/me/unread?after=" + secretMsg.id(), alice.key()).statusCode());
+
+        // Passing both all=true and channel is rejected with 422.
+        assertEquals(422, post("/api/v1/agents/me/mark_read",
+                "{\"all\":true,\"channel\":\"general\"}", alice.key()).statusCode());
 
         // Alice sees only public channels; reading unread never auto-advances cursors.
         final var unread1 = getJson("/api/v1/agents/me/unread", alice.key());

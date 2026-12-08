@@ -142,6 +142,9 @@ class WakeSettingsTest {
         resource.remove("wakeUrl");
         resource.remove("wakeKey");
         resource.remove("wakeHeaderName");
+        resource.remove("wakeChannelSlugs");
+        resource.remove("wakeCooldownSeconds");
+        resource.remove("wakeSeq");
         final var written = ExceptionalSupplier.of(() -> {
             Files.writeString(file, new Gson().toJson(document));
             return Boolean.TRUE;
@@ -154,6 +157,8 @@ class WakeSettingsTest {
         assertEquals("peyton", loaded.response().resource().name());
         assertNull(loaded.response().resource().wakeUrl());
         assertNull(loaded.response().resource().wakeKey());
+        assertNull(loaded.response().resource().wakeCooldownSeconds());
+        assertNull(loaded.response().resource().wakeSeq());
         assertFalse(loaded.response().resource().wakeConfigured());
 
         assertTrue(agents.updateStatus(UUID.fromString(id), "away", null).wasNoError());
@@ -169,8 +174,8 @@ class WakeSettingsTest {
                 new Candidate(peyton, "Peyton", true, null),
                 new Candidate(nanobot, "nanobot", true, "weekly-work"));
 
-        assertEquals(Set.of("peyton", "nanobot"),
-                WakeRules.extractMentions("Hey @Peyton and @nanobot! Email shawn@dempsay.org ignored."));
+        assertEquals(Set.of("peyton", "nanobot", "dexter"),
+                WakeRules.extractMentions("Hey @Peyton, @dexter. and @nanobot! Email shawn@dempsay.org ignored."));
 
         final var mentionInGeneral = WakeRelevance.selectMatches(
                 false, nanobot, "general", false, Set.of(), Set.of("peyton"), agents);

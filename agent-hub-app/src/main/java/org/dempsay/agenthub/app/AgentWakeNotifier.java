@@ -8,8 +8,10 @@ import java.util.UUID;
 
 import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.PostedMessage;
+import org.dempsay.agenthub.core.service.BootstrapCredentialService;
 import org.dempsay.agenthub.core.service.MessageCursor;
 import org.dempsay.agenthub.core.service.WakeRelevance;
 import org.dempsay.agenthub.store.HubServiceGraph;
@@ -87,11 +89,22 @@ public final class AgentWakeNotifier implements NotificationPort {
         }
         final var candidates = new ArrayList<WakeRelevance.Candidate>();
         final var publicChannel = "public".equalsIgnoreCase(channel.response().resource().visibility());
-        listed.response().forEach(agent -> candidates.add(new WakeRelevance.Candidate(
-                agent.metadata().id(),
-                agent.resource().name(),
-                agent.resource().wakeConfigured(),
-                publicChannel ? agent.resource().wakeChannelSlugs() : null)));
+        listed.response().forEach(agent -> {
+            final var parsedAgentId = ExceptionalSupplier.of(() -> UUID.fromString(agent.metadata().id())).execute();
+            if (parsedAgentId.wasError()) {
+                return;
+            }
+            final var isAdmin = BootstrapCredentialService.ADMIN_NAME.equalsIgnoreCase(agent.resource().name());
+            final var principal = new AuthPrincipal(parsedAgentId.response(), isAdmin);
+            if (!graph.authorization().canAccessChannel(principal, message.channelId(), publicChannel)) {
+                return;
+            }
+            candidates.add(new WakeRelevance.Candidate(
+                    agent.metadata().id(),
+                    agent.resource().name(),
+                    agent.resource().wakeConfigured(),
+                    publicChannel ? agent.resource().wakeChannelSlugs() : null));
+        });
 
         final boolean reply = Objects.nonNull(message.parentMessageId()) && !message.parentMessageId().isBlank();
         final var participants = reply

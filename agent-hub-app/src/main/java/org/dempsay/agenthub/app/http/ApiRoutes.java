@@ -270,7 +270,12 @@ public final class ApiRoutes {
             validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
             return;
         }
-        if (Boolean.TRUE.equals(request.all()) && isBlank(request.channel())) {
+        if (Boolean.TRUE.equals(request.all()) && !isBlank(request.channel())) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "all", "specify either channel or all=true, not both")));
+            return;
+        }
+        if (Boolean.TRUE.equals(request.all())) {
             final var marked = services.readCursors().markAllRead(principal);
             if (marked.wasError()) {
                 serverError(context, "Failed to mark channels read");
@@ -286,7 +291,7 @@ public final class ApiRoutes {
             return;
         }
         final var channel = resolveChannel(request.channel().trim());
-        if (Objects.isNull(channel)) {
+        if (Objects.isNull(channel) || Boolean.TRUE.equals(channel.resource().deleted())) {
             notFound(context, "Channel not found");
             return;
         }
@@ -296,8 +301,12 @@ public final class ApiRoutes {
         }
         final var marked = services.readCursors().markRead(principal, channel.metadata().id(), request.upTo());
         if (marked.wasError()) {
-            validationFailed(context, List.of(new ErrorResponse.Violation(
-                    "upTo", "upTo must be a valid message id or cursor in this channel")));
+            if (!isBlank(request.upTo())) {
+                validationFailed(context, List.of(new ErrorResponse.Violation(
+                        "upTo", "upTo must be a valid message id or cursor in this channel")));
+                return;
+            }
+            serverError(context, "Failed to mark channel read");
             return;
         }
         final var cursor = marked.response();
@@ -558,6 +567,7 @@ public final class ApiRoutes {
             serverError(context, "Failed to clear wake settings");
             return;
         }
+        wakePinger.cancel(agentId.toString());
         sendJson(context, 200, cleared.response());
     }
 
@@ -836,8 +846,9 @@ public final class ApiRoutes {
         }
 
         if (batch.isEmpty() && waitSeconds > 0) {
+            final var watchAgent = isBlank(before) ? principal.agentId().toString() : null;
             ExceptionalResource.of(
-                    () -> wakeups.watch(channelId, principal.agentId().toString()),
+                    () -> wakeups.watch(channelId, watchAgent),
                     watch -> {
                         wakeups.awaitChange(channelId, epoch, Duration.ofSeconds(waitSeconds));
                         return Boolean.TRUE;
@@ -1113,6 +1124,7 @@ public final class ApiRoutes {
                 channel.resource().name(),
                 UUID.fromString(entry.newestMessageId()),
                 entry.newestCursor(),
+                entry.hasMore(),
                 entry.messages().stream().map(ApiRoutes::toApiMessage).toList());
     }
 

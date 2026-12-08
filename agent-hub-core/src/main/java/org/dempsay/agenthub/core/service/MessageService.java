@@ -156,8 +156,14 @@ public class MessageService implements MessagePort {
             messages.removeIf(m -> !afterBound.matches(m.metadata().createdAt(), m.metadata().id()));
         }
 
-        // Apply limit
+        // Apply limit. For forward (`after`-only) pagination, keep newest-first wire order
+        // but slice the oldest `effectiveLimit` unread messages so advancing to batch[0].cursor
+        // never silently skips messages when more than `limit` are unread.
         final int effectiveLimit = Math.min(limit > 0 ? limit : 50, 100);
+        if (Objects.nonNull(afterBound) && Objects.isNull(beforeCursor) && messages.size() > effectiveLimit) {
+            return ExceptionalResponse.success(List.copyOf(
+                    messages.subList(messages.size() - effectiveLimit, messages.size())));
+        }
         return ExceptionalResponse.success(messages.stream()
             .limit(effectiveLimit)
             .collect(Collectors.toList()));
