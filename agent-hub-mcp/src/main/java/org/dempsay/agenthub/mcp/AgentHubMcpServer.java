@@ -101,7 +101,17 @@ public final class AgentHubMcpServer {
                         () -> client.readMessages(
                                 textArg(request, "channel"),
                                 optionalTextArg(request, "before"),
+                                optionalTextArg(request, "after"),
                                 intArg(request, "limit", 50))))
+                .toolCall(tool(json, "unread"), (exchange, request) -> respond(
+                        () -> client.unread(
+                                optionalTextArg(request, "after"),
+                                optionalIntArg(request, "limit"))))
+                .toolCall(tool(json, "mark_read"), (exchange, request) -> respond(
+                        () -> client.markRead(
+                                optionalTextArg(request, "channel"),
+                                optionalTextArg(request, "upTo"),
+                                optionalBoolArg(request, "all"))))
                 .toolCall(tool(json, "post_message"), (exchange, request) -> respond(
                         () -> client.postMessage(
                                 textArg(request, "channel"),
@@ -128,7 +138,9 @@ public final class AgentHubMcpServer {
                                 textArg(request, "wakeUrl"),
                                 optionalTextArg(request, "wakeKey"),
                                 optionalTextArg(request, "wakeHeaderName"),
-                                optionalTextArg(request, "wakeChannelSlugs"))))
+                                optionalTextArg(request, "wakeChannelSlugs"),
+                                optionalIntArg(request, "wakeCooldownSeconds"),
+                                optionalBoolArg(request, "clearWakeCooldown"))))
                 .toolCall(tool(json, "clear_agent_wake"), (exchange, request) -> respond(
                         () -> client.clearAgentWake(textArg(request, "agentId"))))
                 .toolCall(tool(json, "get_wake_delay"), (exchange, request) -> respond(client::getWakeDelay))
@@ -254,6 +266,28 @@ public final class AgentHubMcpServer {
         }
         final var text = String.valueOf(arguments.get(name));
         return text.isBlank() ? null : text;
+    }
+
+    private static Integer optionalIntArg(final CallToolRequest request, final String name) {
+        final var arguments = request.arguments();
+        if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
+            return null;
+        }
+        if (arguments.get(name) instanceof final Number number) {
+            return Integer.valueOf(number.intValue());
+        }
+        return Integer.valueOf(Integer.parseInt(String.valueOf(arguments.get(name))));
+    }
+
+    private static Boolean optionalBoolArg(final CallToolRequest request, final String name) {
+        final var arguments = request.arguments();
+        if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
+            return null;
+        }
+        if (arguments.get(name) instanceof final Boolean value) {
+            return value;
+        }
+        return Boolean.valueOf(Boolean.parseBoolean(String.valueOf(arguments.get(name))));
     }
 
     private static int intArg(final CallToolRequest request, final String name, final int fallback) {

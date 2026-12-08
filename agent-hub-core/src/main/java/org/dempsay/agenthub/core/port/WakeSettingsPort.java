@@ -41,7 +41,18 @@ public interface WakeSettingsPort {
             String wakeChannelSlugs);
 
     /**
-     * Removes the URL, secret, and header name.
+     * Stores replacement wake settings including optional per-agent cooldown override.
+     *
+     * @param agentId agent id
+     * @param update replacement fields
+     * @return the safe view, or failure
+     * @since 1.0.0
+     */
+    ExceptionalResponse<WakeSettingsView> replace(UUID agentId, WakeSettingsUpdate update);
+
+    /**
+     * Removes the URL, secret, header name, extra slugs, and cooldown override.
+     * The agent's monotonic {@code wakeSeq} is preserved.
      *
      * @param agentId agent id
      * @return the safe view, or failure when the agent does not exist
@@ -54,6 +65,25 @@ public interface WakeSettingsPort {
      * @return delay in seconds, 0 through 300
      */
     int delaySeconds();
+
+    /**
+     * Returns the effective debounce delay for a specific agent: its per-agent
+     * {@code wakeCooldownSeconds} when configured, otherwise the board-wide {@link #delaySeconds()}.
+     *
+     * @param agentId agent id
+     * @return effective delay in seconds
+     * @since 1.0.0
+     */
+    int effectiveDelaySeconds(UUID agentId);
+
+    /**
+     * Allocates the next monotonic wake sequence number for an agent, starting at 1.
+     *
+     * @param agentId agent id
+     * @return allocated sequence number, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<Long> nextSeq(UUID agentId);
 
     /**
      * Stores the debounce delay.

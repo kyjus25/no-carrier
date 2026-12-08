@@ -32,6 +32,9 @@ public final class HubDefaults {
     /** Largest accepted {@code wakeDelaySeconds}. */
     public static final int MAX_WAKE_DELAY_SECONDS = 300;
 
+    /** Largest accepted per-agent {@code wakeCooldownSeconds} override. */
+    public static final int MAX_WAKE_COOLDOWN_SECONDS = 3_600;
+
     /** Environment variable overriding the persistence root. */
     public static final String DATA_DIR_ENV = "AGENT_HUB_DATA_DIR";
 

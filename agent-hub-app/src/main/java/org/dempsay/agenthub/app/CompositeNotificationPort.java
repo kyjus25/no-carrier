@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.PostedMessage;
+import org.dempsay.utils.exceptional.api.ExceptionalAction;
 
 /**
  * Fans a stored-message notice out to several listeners.
@@ -24,14 +25,14 @@ public final class CompositeNotificationPort implements NotificationPort {
     @Override
     public void notifyMessagePosted(final String channelId) {
         for (final var port : ports) {
-            port.notifyMessagePosted(channelId);
+            ExceptionalAction.of(() -> port.notifyMessagePosted(channelId)).execute();
         }
     }
 
     @Override
     public void notifyMessagePosted(final PostedMessage message) {
         for (final var port : ports) {
-            port.notifyMessagePosted(message);
+            ExceptionalAction.of(() -> port.notifyMessagePosted(message)).execute();
         }
     }
 }

@@ -72,4 +72,29 @@ public interface AgentRegistryPort {
      */
     ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(UUID agentId, String wakeUrl, String wakeKey,
             String wakeHeaderName, String wakeChannelSlugs);
+
+    /**
+     * Replaces an agent's wake settings including per-agent cooldown override. Other fields
+     * and {@code wakeSeq} are kept.
+     *
+     * @param agentId agent metadata id
+     * @param wakeUrl wake URL, or null to clear
+     * @param wakeKey wake secret, or null to clear
+     * @param wakeHeaderName header name, or null for the default
+     * @param wakeChannelSlugs extra slugs, or null
+     * @param wakeCooldownSeconds per-agent cooldown override in seconds, or null to inherit board default
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(UUID agentId, String wakeUrl, String wakeKey,
+            String wakeHeaderName, String wakeChannelSlugs, Integer wakeCooldownSeconds);
+
+    /**
+     * Atomically increments and persists an agent's monotonic wake sequence number, starting at 1.
+     *
+     * @param agentId agent metadata id
+     * @return the newly allocated sequence number, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<Long> incrementWakeSeq(UUID agentId);
 }

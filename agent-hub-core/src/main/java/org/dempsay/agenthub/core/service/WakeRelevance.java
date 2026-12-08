@@ -1,12 +1,15 @@
 package org.dempsay.agenthub.core.service;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 import org.dempsay.agenthub.core.WakeRules;
+import org.dempsay.agenthub.core.port.WakeTrigger;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
@@ -36,6 +39,16 @@ public final class WakeRelevance {
     }
 
     /**
+     * One selected agent together with the highest-priority reason it was matched.
+     *
+     * @param agentId agent id
+     * @param trigger why the agent was matched
+     * @since 1.0.0
+     */
+    public record Match(String agentId, WakeTrigger trigger) {
+    }
+
+    /**
      * Returns the ids of agents that should be pinged, in candidate order, without duplicates.
      *
      * @param deleted whether the message is a tombstone
@@ -53,10 +66,38 @@ public final class WakeRelevance {
             final boolean reply,
             final Set<String> participantAgentIds,
             final List<Candidate> agents) {
-        if (deleted || agents == null || agents.isEmpty()) {
+        return selectMatches(deleted, authorAgentId, channelSlug, reply, participantAgentIds, Set.of(), agents)
+                .stream()
+                .map(Match::agentId)
+                .toList();
+    }
+
+    /**
+     * Returns the agents that should be pinged along with each agent's highest-priority
+     * {@link WakeTrigger}, in candidate order, without duplicates.
+     *
+     * @param deleted whether the message is a tombstone
+     * @param authorAgentId author of the message
+     * @param channelSlug slug of the channel, compared to each agent's name
+     * @param reply whether the message is a reply rather than a new thread
+     * @param participantAgentIds authors of the thread root and its replies, including tombstones
+     * @param mentionedNames lowercase {@code @name} handles extracted from the message body
+     * @param agents agents to consider
+     * @return matched agents with their triggers
+     * @since 1.0.0
+     */
+    public static List<Match> selectMatches(
+            final boolean deleted,
+            final String authorAgentId,
+            final String channelSlug,
+            final boolean reply,
+            final Set<String> participantAgentIds,
+            final Set<String> mentionedNames,
+            final List<Candidate> agents) {
+        if (deleted || Objects.isNull(agents) || agents.isEmpty()) {
             return List.of();
         }
-        final var selected = new LinkedHashSet<String>();
+        final var selected = new LinkedHashMap<String, WakeTrigger>();
         for (final var agent : agents) {
             if (Objects.isNull(agent) || Objects.isNull(agent.agentId()) || !agent.wakeConfigured()) {
                 continue;
@@ -64,15 +105,39 @@ public final class WakeRelevance {
             if (sameAgent(agent.agentId(), authorAgentId)) {
                 continue;
             }
-            final var home = Objects.nonNull(channelSlug) && Objects.nonNull(agent.name())
-                    && channelSlug.equalsIgnoreCase(agent.name().trim());
-            final var extra = WakeRules.matchesExtraSlug(agent.wakeChannelSlugs(), channelSlug);
-            final var participated = reply && containsAgent(participantAgentIds, agent.agentId());
-            if (home || extra || participated) {
-                selected.add(agent.agentId());
+            final var trigger = classify(agent, channelSlug, reply, participantAgentIds, mentionedNames);
+            if (Objects.nonNull(trigger)) {
+                selected.merge(agent.agentId(), trigger, WakeTrigger::higherPriority);
             }
         }
-        return List.copyOf(selected);
+        return selected.entrySet().stream()
+                .map(entry -> new Match(entry.getKey(), entry.getValue()))
+                .toList();
+    }
+
+    private static WakeTrigger classify(
+            final Candidate agent,
+            final String channelSlug,
+            final boolean reply,
+            final Set<String> participantAgentIds,
+            final Set<String> mentionedNames) {
+        final var mentioned = Objects.nonNull(mentionedNames)
+                && !mentionedNames.isEmpty()
+                && Objects.nonNull(agent.name())
+                && mentionedNames.contains(agent.name().trim().toLowerCase(Locale.ROOT));
+        if (mentioned) {
+            return WakeTrigger.MENTION;
+        }
+        if (reply && containsAgent(participantAgentIds, agent.agentId())) {
+            return WakeTrigger.THREAD_REPLY;
+        }
+        final var home = Objects.nonNull(channelSlug) && Objects.nonNull(agent.name())
+                && channelSlug.equalsIgnoreCase(agent.name().trim());
+        final var extra = WakeRules.matchesExtraSlug(agent.wakeChannelSlugs(), channelSlug);
+        if (home || extra) {
+            return WakeTrigger.CHANNEL_ACTIVITY;
+        }
+        return null;
     }
 
     /**

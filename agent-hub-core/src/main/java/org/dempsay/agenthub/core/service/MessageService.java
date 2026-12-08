@@ -3,6 +3,7 @@ package org.dempsay.agenthub.core.service;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -11,10 +12,12 @@ import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.api.model.MessageDtoStore;
+import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.core.port.MessagePort;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.core.port.PostedMessage;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * Default message service using Aether stores.
@@ -86,13 +89,15 @@ public class MessageService implements MessagePort {
      */
     private void notifyPosted(final AetherPersisted<MessageDto> persisted) {
         final var message = persisted.resource();
+        final var deleted = Boolean.TRUE.equals(message.deleted());
         notifications.notifyMessagePosted(new PostedMessage(
                 persisted.metadata().id(),
                 message.channelId(),
                 message.threadId(),
                 message.parentMessageId(),
                 message.authorAgentId(),
-                Boolean.TRUE.equals(message.deleted())));
+                deleted,
+                deleted ? java.util.Set.of() : WakeRules.extractMentions(message.body())));
     }
 
     @Override
@@ -107,13 +112,21 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(final String channelId, final int limit, final String before, final String after) {
-        final MessageCursor beforeCursor;
-        final MessageCursor afterCursor;
-        try {
-            beforeCursor = MessageCursor.decodeOptional(before).orElse(null);
-            afterCursor = MessageCursor.decodeOptional(after).orElse(null);
-        } catch (final IllegalArgumentException e) {
+        final var decodedBefore = ExceptionalSupplier.of(() -> MessageCursor.decodeOptional(before)).execute();
+        if (decodedBefore.wasError()) {
             return ExceptionalResponse.failure();
+        }
+        final MessageCursor beforeCursor = decodedBefore.response().orElse(null);
+
+        final AfterBound afterBound;
+        if (Objects.nonNull(after) && !after.isBlank()) {
+            final var parsedAfter = AfterBound.parse(after, this::get, channelId);
+            if (parsedAfter.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            afterBound = parsedAfter.response();
+        } else {
+            afterBound = null;
         }
 
         final var response = store.list(e -> { }, AetherPrincipal.system());
@@ -121,7 +134,7 @@ public class MessageService implements MessagePort {
             return ExceptionalResponse.failure();
         }
 
-        List<AetherPersisted<MessageDto>> messages = new ArrayList<>();
+        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>();
         response.response().forEach(m -> {
             if (channelId.equals(m.resource().channelId())) {
                 messages.add(m);
@@ -136,17 +149,21 @@ public class MessageService implements MessagePort {
 
         // Cursor filtering is exclusive and compares the full (createdAt, id) position, so a
         // group of messages sharing a timestamp can never be skipped or repeated.
-        if (beforeCursor != null) {
-            final var cursor = beforeCursor;
-            messages.removeIf(m -> !MessageCursor.of(m.metadata().createdAt(), m.metadata().id()).isOlderThan(cursor));
+        if (Objects.nonNull(beforeCursor)) {
+            messages.removeIf(m -> !MessageCursor.of(m.metadata().createdAt(), m.metadata().id()).isOlderThan(beforeCursor));
         }
-        if (afterCursor != null) {
-            final var cursor = afterCursor;
-            messages.removeIf(m -> !MessageCursor.of(m.metadata().createdAt(), m.metadata().id()).isNewerThan(cursor));
+        if (Objects.nonNull(afterBound)) {
+            messages.removeIf(m -> !afterBound.matches(m.metadata().createdAt(), m.metadata().id()));
         }
 
-        // Apply limit
+        // Apply limit. For forward (`after`-only) pagination, keep newest-first wire order
+        // but slice the oldest `effectiveLimit` unread messages so advancing to batch[0].cursor
+        // never silently skips messages when more than `limit` are unread.
         final int effectiveLimit = Math.min(limit > 0 ? limit : 50, 100);
+        if (Objects.nonNull(afterBound) && Objects.isNull(beforeCursor) && messages.size() > effectiveLimit) {
+            return ExceptionalResponse.success(List.copyOf(
+                    messages.subList(messages.size() - effectiveLimit, messages.size())));
+        }
         return ExceptionalResponse.success(messages.stream()
             .limit(effectiveLimit)
             .collect(Collectors.toList()));
