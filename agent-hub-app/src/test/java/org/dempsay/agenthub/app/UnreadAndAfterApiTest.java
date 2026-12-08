@@ -1,0 +1,259 @@
+package org.dempsay.agenthub.app;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.dempsay.agenthub.app.config.AppConfig;
+import org.dempsay.utils.exceptional.api.ExceptionalResource;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * HTTP contract tests for incremental {@code after} forms (R1), server-side per-agent
+ * read cursors (R2), and one-call unread sweeps (R5).
+ *
+ * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
+ */
+class UnreadAndAfterApiTest {
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+
+    private HubRuntime runtime;
+    private HttpClient client;
+    private String base;
+    private String adminKey;
+
+    @BeforeEach
+    void setUp() {
+        final var started = ExceptionalSupplier.of(() -> HubRuntime.start(AppConfig.inMemoryForTests(0))).execute();
+        assertTrue(started.wasNoError());
+        runtime = started.response();
+        client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+        base = "http://127.0.0.1:" + runtime.port();
+        adminKey = runtime.bootstrapAdminKey();
+        assertNotNull(adminKey);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (runtime != null) {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void channelAfterSupportsCursorMessageIdAndTimestampAndRejectsInvalidValues() {
+        createChannel("general", "public");
+        createChannel("other", "public");
+        final var alice = register("alice");
+
+        final var m1 = postMessage("general", "one", adminKey);
+        pause(20);
+        final var m2 = postMessage("general", "two", adminKey);
+        final var otherMsg = postMessage("other", "in other", adminKey);
+
+        final var byCursor = array(get("/api/v1/channels/general/messages?after=" + encode(m1.cursor()), alice.key()));
+        assertEquals(1, byCursor.size());
+        assertEquals(m2.id(), byCursor.get(0).getAsJsonObject().get("id").getAsString());
+
+        final var byId = array(get("/api/v1/channels/general/messages?after=" + encode(m1.id()), alice.key()));
+        assertEquals(1, byId.size());
+        assertEquals(m2.id(), byId.get(0).getAsJsonObject().get("id").getAsString());
+
+        final var beforeBoth = Instant.parse(m1.createdAt()).minusSeconds(1).toString();
+        final var byTimestamp = array(get("/api/v1/channels/general/messages?after=" + encode(beforeBoth), alice.key()));
+        assertEquals(2, byTimestamp.size());
+
+        // Unknown UUID, wrong-channel UUID, and malformed token must fail with 422.
+        assertEquals(422, get("/api/v1/channels/general/messages?after=" + UUID.randomUUID(), alice.key()).statusCode());
+        assertEquals(422, get("/api/v1/channels/general/messages?after=" + otherMsg.id(), alice.key()).statusCode());
+        assertEquals(422, get("/api/v1/channels/general/messages?after=not-valid", alice.key()).statusCode());
+    }
+
+    @Test
+    void unreadAndMarkReadRoundTripIsolatesAgentsAndRespectsPrivateChannels() {
+        createChannel("general", "public");
+        createChannel("heed", "public");
+        createChannel("secret", "private");
+        final var alice = register("alice");
+        final var bob = register("bob");
+
+        final var g1 = postMessage("general", "g1", adminKey);
+        final var g2 = postMessage("general", "g2", adminKey);
+        final var h1 = postMessage("heed", "h1", adminKey);
+        postMessage("secret", "classified", adminKey);
+
+        // Alice sees only public channels; reading unread never auto-advances cursors.
+        final var unread1 = getJson("/api/v1/agents/me/unread", alice.key());
+        assertEquals(3, unread1.get("totalUnread").getAsInt());
+        assertEquals(2, unread1.getAsJsonArray("channels").size());
+        assertFalse(unread1.toString().contains("classified"));
+
+        final var unread2 = getJson("/api/v1/agents/me/unread", alice.key());
+        assertEquals(3, unread2.get("totalUnread").getAsInt());
+
+        // Non-admin cannot mark a private channel read.
+        final var forbidden = post("/api/v1/agents/me/mark_read", "{\"channel\":\"secret\"}", alice.key());
+        assertEquals(403, forbidden.statusCode());
+
+        // Mark #general read up to g1: alice sees g2 + h1; bob still sees all 3.
+        final var marked = post("/api/v1/agents/me/mark_read",
+                "{\"channel\":\"general\",\"upTo\":\"" + g1.id() + "\"}", alice.key());
+        assertEquals(200, marked.statusCode(), marked.body());
+
+        final var aliceAfter = getJson("/api/v1/agents/me/unread", alice.key());
+        assertEquals(2, aliceAfter.get("totalUnread").getAsInt());
+
+        final var bobUnread = getJson("/api/v1/agents/me/unread", bob.key());
+        assertEquals(3, bobUnread.get("totalUnread").getAsInt());
+
+        // One-call unread?after=<g1.cursor> matches per-channel after reads across all channels.
+        final var crossAfter = getJson("/api/v1/agents/me/unread?after=" + encode(g1.cursor()), bob.key());
+        assertEquals(2, crossAfter.get("totalUnread").getAsInt());
+        assertTrue(crossAfter.toString().contains(g2.id()));
+        assertTrue(crossAfter.toString().contains(h1.id()));
+        assertFalse(crossAfter.toString().contains(g1.id()));
+
+        // Mark all read clears all unread for alice; bob unaffected.
+        final var markAll = post("/api/v1/agents/me/mark_read", "{\"all\":true}", alice.key());
+        assertEquals(200, markAll.statusCode(), markAll.body());
+        assertEquals(0, getJson("/api/v1/agents/me/unread", alice.key()).get("totalUnread").getAsInt());
+        assertEquals(3, getJson("/api/v1/agents/me/unread", bob.key()).get("totalUnread").getAsInt());
+    }
+
+    @Test
+    void readCursorsSurviveServerRestart(@TempDir final Path root) {
+        final var savedBase = base;
+        final var savedAdmin = adminKey;
+        final var aliceKey = new String[1];
+        final var first = ExceptionalResource.<HubRuntime, Boolean>of(
+                () -> HubRuntime.start(AppConfig.onDisk(root, 0)),
+                run1 -> {
+                    base = "http://127.0.0.1:" + run1.port();
+                    adminKey = run1.bootstrapAdminKey();
+                    createChannel("general", "public");
+                    final var alice = register("alice");
+                    aliceKey[0] = alice.key();
+                    final var m1Id = postMessage("general", "before restart", adminKey).id();
+                    assertEquals(200, post("/api/v1/agents/me/mark_read",
+                            "{\"channel\":\"general\",\"upTo\":\"" + m1Id + "\"}", aliceKey[0]).statusCode());
+                    return Boolean.TRUE;
+                }).execute();
+        assertTrue(first.wasNoError());
+
+        final var second = ExceptionalResource.<HubRuntime, Boolean>of(
+                () -> HubRuntime.start(AppConfig.onDisk(root, 0)),
+                run2 -> {
+                    base = "http://127.0.0.1:" + run2.port();
+                    assertEquals(0, getJson("/api/v1/agents/me/unread", aliceKey[0]).get("totalUnread").getAsInt());
+                    final var m2 = postMessage("general", "after restart", aliceKey[0]);
+                    final var unread = getJson("/api/v1/agents/me/unread", aliceKey[0]);
+                    assertEquals(1, unread.get("totalUnread").getAsInt());
+                    assertEquals(m2.id(), unread.getAsJsonArray("channels").get(0).getAsJsonObject()
+                            .get("newestMessageId").getAsString());
+                    return Boolean.TRUE;
+                }).always(() -> {
+                    base = savedBase;
+                    adminKey = savedAdmin;
+                }).execute();
+        assertTrue(second.wasNoError());
+    }
+
+    private void createChannel(final String slug, final String visibility) {
+        final var response = post("/api/v1/channels",
+                "{\"slug\":\"" + slug + "\",\"name\":\"" + slug + "\",\"visibility\":\"" + visibility + "\"}",
+                adminKey);
+        assertEquals(201, response.statusCode(), response.body());
+    }
+
+    private Agent register(final String name) {
+        final var response = post("/api/v1/agents", "{\"name\":\"" + name + "\",\"kind\":\"automated\"}", adminKey);
+        assertEquals(201, response.statusCode(), response.body());
+        final var body = json(response);
+        return new Agent(body.getAsJsonObject("agent").get("id").getAsString(), body.get("apiKey").getAsString());
+    }
+
+    private Posted postMessage(final String channel, final String body, final String key) {
+        final var response = post("/api/v1/channels/" + channel + "/messages", "{\"body\":\"" + body + "\"}", key);
+        assertEquals(201, response.statusCode(), response.body());
+        final var obj = json(response);
+        return new Posted(obj.get("id").getAsString(), obj.get("cursor").getAsString(),
+                obj.get("createdAt").getAsString());
+    }
+
+    private HttpResponse<String> get(final String path, final String key) {
+        final var request = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(TIMEOUT)
+                .header("Authorization", "Bearer " + key)
+                .GET()
+                .build();
+        final var response = ExceptionalSupplier.of(
+                () -> client.send(request, HttpResponse.BodyHandlers.ofString())).execute();
+        assertTrue(response.wasNoError());
+        return response.response();
+    }
+
+    private HttpResponse<String> post(final String path, final String body, final String key) {
+        final var request = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(TIMEOUT)
+                .header("Authorization", "Bearer " + key)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        final var response = ExceptionalSupplier.of(
+                () -> client.send(request, HttpResponse.BodyHandlers.ofString())).execute();
+        assertTrue(response.wasNoError());
+        return response.response();
+    }
+
+    private JsonObject getJson(final String path, final String key) {
+        final var response = get(path, key);
+        assertEquals(200, response.statusCode(), response.body());
+        return json(response);
+    }
+
+    private static JsonObject json(final HttpResponse<String> response) {
+        return JsonParser.parseString(response.body()).getAsJsonObject();
+    }
+
+    private static JsonArray array(final HttpResponse<String> response) {
+        assertEquals(200, response.statusCode(), response.body());
+        return JsonParser.parseString(response.body()).getAsJsonArray();
+    }
+
+    private static String encode(final String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static void pause(final long millis) {
+        ExceptionalSupplier.of(() -> {
+            Thread.sleep(millis);
+            return Boolean.TRUE;
+        }).execute();
+    }
+
+    private record Agent(String id, String key) {
+    }
+
+    private record Posted(String id, String cursor, String createdAt) {
+    }
+}

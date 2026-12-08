@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
@@ -27,6 +28,7 @@ public final class WakeRules {
     private static final int MAX_SLUGS_LENGTH = 512;
     private static final Pattern HEADER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,63}");
     private static final Pattern CHANNEL_SLUG = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
+    private static final Pattern MENTION = Pattern.compile("(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9][A-Za-z0-9_.-]{0,99})");
 
     private WakeRules() {
     }
@@ -222,6 +224,56 @@ public final class WakeRules {
      */
     public static boolean delayAllowed(final int seconds) {
         return seconds >= 0 && seconds <= HubDefaults.MAX_WAKE_DELAY_SECONDS;
+    }
+
+    /**
+     * Reports whether a per-agent cooldown override is inside the accepted range.
+     *
+     * @param seconds candidate cooldown
+     * @return true for 0 through {@link HubDefaults#MAX_WAKE_COOLDOWN_SECONDS}
+     * @since 1.0.0
+     */
+    public static boolean cooldownAllowed(final int seconds) {
+        return seconds >= 0 && seconds <= HubDefaults.MAX_WAKE_COOLDOWN_SECONDS;
+    }
+
+    /**
+     * Returns a problem with a per-agent cooldown override, or null when acceptable.
+     *
+     * <p>Null is acceptable and means "leave the stored override alone".
+     *
+     * @param wakeCooldownSeconds candidate cooldown in seconds, or null
+     * @return problem text, or null when acceptable
+     * @since 1.0.0
+     */
+    public static String cooldownProblem(final Integer wakeCooldownSeconds) {
+        if (Objects.isNull(wakeCooldownSeconds)) {
+            return null;
+        }
+        if (!cooldownAllowed(wakeCooldownSeconds.intValue())) {
+            return "wakeCooldownSeconds must be between 0 and " + HubDefaults.MAX_WAKE_COOLDOWN_SECONDS;
+        }
+        return null;
+    }
+
+    /**
+     * Extracts lowercase {@code @name} mention handles from a message body without retaining
+     * message content. Email-like tokens such as {@code user@example.org} are ignored.
+     *
+     * @param body message body, or null
+     * @return unmodifiable set of lowercase mentioned names
+     * @since 1.0.0
+     */
+    public static Set<String> extractMentions(final String body) {
+        if (Objects.isNull(body) || body.isBlank()) {
+            return Set.of();
+        }
+        final var matcher = MENTION.matcher(body);
+        final var mentions = new LinkedHashSet<String>();
+        while (matcher.find()) {
+            mentions.add(matcher.group(1).toLowerCase(Locale.ROOT));
+        }
+        return mentions.isEmpty() ? Set.of() : Set.copyOf(mentions);
     }
 
     private static ExceptionalResponse<URI> parse(final String wakeUrl) {

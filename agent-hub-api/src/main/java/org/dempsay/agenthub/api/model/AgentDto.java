@@ -27,6 +27,10 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  *     null means {@code X-Agent-Hub-Wake-Key}
  * @param wakeChannelSlugs optional comma-separated extra channel slugs that use the same
  *     wake rule as the home channel; null or blank keeps home-channel-only matching
+ * @param wakeCooldownSeconds optional per-agent wake debounce override in seconds;
+ *     null inherits the board-wide {@code wakeDelaySeconds}
+ * @param wakeSeq optional monotonic wake sequence number persisted across restarts;
+ *     null before the first delivered wake
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -53,21 +57,23 @@ public record AgentDto(
         @Nullable @MaxLength(2048) String wakeUrl,
         @Nullable @MaxLength(256) String wakeKey,
         @Nullable @MaxLength(64) String wakeHeaderName,
-        @Nullable @MaxLength(512) String wakeChannelSlugs) {
+        @Nullable @MaxLength(512) String wakeChannelSlugs,
+        @Nullable Integer wakeCooldownSeconds,
+        @Nullable Long wakeSeq) {
 
     /**
-     * Returns a copy with a new lifecycle state. Wake settings are kept.
+     * Returns a copy with a new lifecycle state. Wake settings and sequence are kept.
      *
      * @param newLifecycleState replacement lifecycle state
      * @return copy
      */
     public AgentDto withLifecycle(final String newLifecycleState) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
+                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq);
     }
 
     /**
-     * Returns a copy with a new declared status and last-seen instant. Wake settings are kept.
+     * Returns a copy with a new declared status and last-seen instant. Wake settings and sequence are kept.
      *
      * @param newDeclaredStatus replacement declared status
      * @param newLastSeenAt replacement last-seen instant, or null
@@ -75,11 +81,11 @@ public record AgentDto(
      */
     public AgentDto withStatus(final String newDeclaredStatus, final String newLastSeenAt) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, newDeclaredStatus, newLastSeenAt,
-                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs);
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq);
     }
 
     /**
-     * Returns a copy with replacement wake settings. Pass null to clear a field.
+     * Returns a copy with replacement wake settings, preserving cooldown and sequence. Pass null to clear a field.
      *
      * @param newWakeUrl replacement URL, or null
      * @param newWakeKey replacement secret, or null
@@ -89,8 +95,38 @@ public record AgentDto(
      */
     public AgentDto withWake(final String newWakeUrl, final String newWakeKey, final String newWakeHeaderName,
             final String newWakeChannelSlugs) {
+        return withWake(newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs, wakeCooldownSeconds);
+    }
+
+    /**
+     * Returns a copy with replacement wake settings including cooldown, preserving {@code wakeSeq}.
+     * Pass null to clear a field.
+     *
+     * @param newWakeUrl replacement URL, or null
+     * @param newWakeKey replacement secret, or null
+     * @param newWakeHeaderName replacement header name, or null for the default
+     * @param newWakeChannelSlugs replacement extra slugs, or null
+     * @param newWakeCooldownSeconds replacement per-agent cooldown in seconds, or null to inherit board default
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withWake(final String newWakeUrl, final String newWakeKey, final String newWakeHeaderName,
+            final String newWakeChannelSlugs, final Integer newWakeCooldownSeconds) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs);
+                lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs,
+                newWakeCooldownSeconds, wakeSeq);
+    }
+
+    /**
+     * Returns a copy with an updated monotonic wake sequence number. All other fields are kept.
+     *
+     * @param newWakeSeq replacement sequence number
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withWakeSeq(final long newWakeSeq) {
+        return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, newWakeSeq);
     }
 
     /**

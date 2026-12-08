@@ -2,8 +2,11 @@ package org.dempsay.agenthub.app;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Ephemeral per-channel wake-up signals backing long polling.
@@ -55,13 +58,78 @@ public final class ChannelWakeups {
         return channel(channelId).awaitChange(seen, timeout);
     }
 
+    /**
+     * Registers an agent as actively long-polling a channel until the returned handle is closed.
+     *
+     * <p>Used to suppress redundant wake pings while the agent already holds an open long-poll
+     * on the same channel. Fails open when {@code channelId} or {@code agentId} is null or blank.
+     *
+     * @param channelId channel metadata id
+     * @param agentId calling agent metadata id
+     * @return idempotent close handle that unregisters the active waiter
+     * @since 1.0.0
+     */
+    public AutoCloseable watch(final String channelId, final String agentId) {
+        if (Objects.isNull(channelId) || channelId.isBlank()
+                || Objects.isNull(agentId) || agentId.isBlank()) {
+            return () -> { };
+        }
+        final var signal = channel(channelId);
+        signal.enter(agentId);
+        final var closed = new AtomicBoolean();
+        return () -> {
+            if (closed.compareAndSet(false, true)) {
+                signal.leave(agentId);
+            }
+        };
+    }
+
+    /**
+     * Reports whether an agent currently has an open long-poll parked on {@code channelId}.
+     *
+     * <p>Fails open: returns {@code false} when presence is uncertain.
+     *
+     * @param channelId channel metadata id
+     * @param agentId agent metadata id
+     * @return true only when an active long-poll is registered for this agent on this channel
+     * @since 1.0.0
+     */
+    public boolean isWaiting(final String channelId, final String agentId) {
+        if (Objects.isNull(channelId) || channelId.isBlank()
+                || Objects.isNull(agentId) || agentId.isBlank()) {
+            return false;
+        }
+        final var signal = channels.get(channelId);
+        return Objects.nonNull(signal) && signal.isWaiting(agentId);
+    }
+
     private Signal channel(final String channelId) {
         return channels.computeIfAbsent(channelId, key -> new Signal());
     }
 
-    /** Monitor guarding one channel's epoch. */
+    /** Monitor guarding one channel's epoch and active long-poll waiters. */
     private static final class Signal {
+        private final ConcurrentHashMap<String, AtomicInteger> waiters = new ConcurrentHashMap<>();
         private long epoch;
+
+        void enter(final String agentId) {
+            waiters.compute(agentId, (id, count) -> {
+                if (Objects.isNull(count)) {
+                    return new AtomicInteger(1);
+                }
+                count.incrementAndGet();
+                return count;
+            });
+        }
+
+        void leave(final String agentId) {
+            waiters.computeIfPresent(agentId, (id, count) -> count.decrementAndGet() <= 0 ? null : count);
+        }
+
+        boolean isWaiting(final String agentId) {
+            final var count = waiters.get(agentId);
+            return Objects.nonNull(count) && count.get() > 0;
+        }
 
         synchronized long epoch() {
             return epoch;

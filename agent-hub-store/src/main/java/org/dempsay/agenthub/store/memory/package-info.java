@@ -7,7 +7,8 @@
             AgentDto.class,
             AgentCredentialDto.class,
             ChannelDto.class,
-            MessageDto.class
+            MessageDto.class,
+            ReadCursorDto.class
         })
 package org.dempsay.agenthub.store.memory;
 
@@ -16,3 +17,4 @@ import org.dempsay.agenthub.api.model.AgentCredentialDto;
 import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.ReadCursorDto;

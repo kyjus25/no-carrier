@@ -46,6 +46,15 @@ public interface ChannelPort {
     ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listPublic();
 
     /**
+     * List all non-deleted channels (public and private). Callers must enforce
+     * {@link AuthorizationPort#canAccessChannel(AuthPrincipal, String, boolean)}.
+     *
+     * @return list of active channels with metadata
+     * @since 1.0.0
+     */
+    ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listActive();
+
+    /**
      * Update channel display name.
      *
      * @param channelId channel metadata id

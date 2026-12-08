@@ -1,0 +1,377 @@
+package org.dempsay.agenthub.core.service;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+import org.dempsay.aether.api.access.AetherPrincipal;
+import org.dempsay.aether.api.store.AetherPersisted;
+import org.dempsay.aether.api.store.UpdateOptions;
+import org.dempsay.agenthub.api.model.ChannelDto;
+import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.MessageDtoStore;
+import org.dempsay.agenthub.api.model.ReadCursorDto;
+import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
+import org.dempsay.agenthub.core.port.AuthPrincipal;
+import org.dempsay.agenthub.core.port.AuthorizationPort;
+import org.dempsay.agenthub.core.port.ChannelPort;
+import org.dempsay.agenthub.core.port.MarkedCursor;
+import org.dempsay.agenthub.core.port.ReadCursorPort;
+import org.dempsay.agenthub.core.port.UnreadChannel;
+import org.dempsay.agenthub.core.port.UnreadSummary;
+import org.dempsay.utils.exceptional.api.ExceptionalResponse;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
+
+/**
+ * Aether-backed implementation of per-(agent, channel) read cursors and one-call unread sweeps.
+ *
+ * <p>Reads the message store once per unread sweep rather than once per channel, and never
+ * mutates stored cursors on read.
+ *
+ * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
+ * @since 1.0.0
+ */
+public final class ReadCursorService implements ReadCursorPort {
+    private static final int DEFAULT_LIMIT = 50;
+    private static final int MAX_LIMIT = 100;
+    private static final String PUBLIC_VISIBILITY = "public";
+    private static final Comparator<AetherPersisted<MessageDto>> NEWEST_FIRST = Comparator
+            .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
+            .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id())
+            .reversed();
+
+    private final ReadCursorDtoStore cursors;
+    private final MessageDtoStore messages;
+    private final ChannelPort channels;
+    private final AuthorizationPort authorization;
+
+    /**
+     * Creates the read-cursor service.
+     *
+     * @param cursors read cursor store
+     * @param messages message store
+     * @param channels channel port
+     * @param authorization authorization port
+     */
+    public ReadCursorService(
+            final ReadCursorDtoStore cursors,
+            final MessageDtoStore messages,
+            final ChannelPort channels,
+            final AuthorizationPort authorization) {
+        this.cursors = cursors;
+        this.messages = messages;
+        this.channels = channels;
+        this.authorization = authorization;
+    }
+
+    @Override
+    public ExceptionalResponse<UnreadSummary> unread(final AuthPrincipal principal, final String after,
+            final int limitPerChannel) {
+        if (Objects.isNull(principal)) {
+            return ExceptionalResponse.failure();
+        }
+        final AfterBound explicitAfter;
+        if (Objects.nonNull(after) && !after.isBlank()) {
+            final var parsed = AfterBound.parse(after, this::readMessage, null);
+            if (parsed.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            explicitAfter = parsed.response();
+        } else {
+            explicitAfter = null;
+        }
+
+        final var accessible = accessibleChannels(principal);
+        if (accessible.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var allMessages = messages.list(e -> { }, AetherPrincipal.system());
+        if (allMessages.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+
+        final Map<String, MessageCursor> storedCursors;
+        if (Objects.isNull(explicitAfter)) {
+            final var loaded = loadAgentCursors(principal.agentId().toString());
+            if (loaded.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            storedCursors = loaded.response();
+        } else {
+            storedCursors = Map.of();
+        }
+
+        final var byChannel = groupMessagesByChannel(allMessages.response(), accessible.response());
+        final int effectiveLimit = Math.min(limitPerChannel > 0 ? limitPerChannel : DEFAULT_LIMIT, MAX_LIMIT);
+
+        final var unreadChannels = new ArrayList<UnreadChannel>();
+        for (final var channel : accessible.response()) {
+            final var channelId = channel.metadata().id();
+            final var list = byChannel.get(channelId);
+            if (Objects.isNull(list) || list.isEmpty()) {
+                continue;
+            }
+            list.sort(NEWEST_FIRST);
+            filterUnread(list, explicitAfter, storedCursors.get(channelId));
+            if (list.isEmpty()) {
+                continue;
+            }
+            final var capped = list.size() > effectiveLimit ? List.copyOf(list.subList(0, effectiveLimit)) : List.copyOf(list);
+            final var newest = capped.get(0);
+            final var newestCursor = MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id()).encode();
+            unreadChannels.add(new UnreadChannel(channel, capped, newest.metadata().id(), newestCursor));
+        }
+
+        unreadChannels.sort(Comparator.comparing(
+                (UnreadChannel entry) -> MessageCursor.of(
+                        entry.messages().get(0).metadata().createdAt(),
+                        entry.messages().get(0).metadata().id()))
+                .reversed());
+
+        int totalUnread = 0;
+        for (final var entry : unreadChannels) {
+            totalUnread += entry.messages().size();
+        }
+        final String overallCursor = unreadChannels.isEmpty() ? null : unreadChannels.get(0).newestCursor();
+        return ExceptionalResponse.success(new UnreadSummary(List.copyOf(unreadChannels), totalUnread, overallCursor));
+    }
+
+    @Override
+    public ExceptionalResponse<MarkedCursor> markRead(final AuthPrincipal principal, final String channelId,
+            final String upTo) {
+        if (Objects.isNull(principal) || Objects.isNull(channelId) || channelId.isBlank()) {
+            return ExceptionalResponse.failure();
+        }
+        final var parsedChannelId = ExceptionalSupplier.of(() -> UUID.fromString(channelId)).execute();
+        if (parsedChannelId.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var foundChannel = channels.get(parsedChannelId.response());
+        if (foundChannel.wasError() || Boolean.TRUE.equals(foundChannel.response().resource().deleted())) {
+            return ExceptionalResponse.failure();
+        }
+        final var channel = foundChannel.response();
+        if (!canAccess(principal, channel)) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var target = resolveMarkTarget(channelId, upTo);
+        if (target.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var resolved = target.response();
+        if (Objects.isNull(resolved)) {
+            return ExceptionalResponse.success(new MarkedCursor(channelId, channel.resource().slug(), null, null));
+        }
+
+        return upsertCursor(principal.agentId().toString(), channelId, channel.resource().slug(), resolved);
+    }
+
+    @Override
+    public ExceptionalResponse<List<MarkedCursor>> markAllRead(final AuthPrincipal principal) {
+        if (Objects.isNull(principal)) {
+            return ExceptionalResponse.failure();
+        }
+        final var accessible = accessibleChannels(principal);
+        if (accessible.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var allMessages = messages.list(e -> { }, AetherPrincipal.system());
+        if (allMessages.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var byChannel = groupMessagesByChannel(allMessages.response(), accessible.response());
+        final var existingByChannel = loadAgentCursorRecords(principal.agentId().toString());
+        if (existingByChannel.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var marked = new ArrayList<MarkedCursor>();
+        final var agentId = principal.agentId().toString();
+        for (final var channel : accessible.response()) {
+            final var channelId = channel.metadata().id();
+            final var list = byChannel.get(channelId);
+            if (Objects.isNull(list) || list.isEmpty()) {
+                continue;
+            }
+            list.sort(NEWEST_FIRST);
+            final var newest = list.get(0);
+            final var cursor = MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id());
+            final var saved = upsertWithExisting(
+                    agentId, channelId, channel.resource().slug(), cursor, existingByChannel.response().get(channelId));
+            if (saved.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            marked.add(saved.response());
+        }
+        return ExceptionalResponse.success(List.copyOf(marked));
+    }
+
+    private ExceptionalResponse<List<AetherPersisted<ChannelDto>>> accessibleChannels(final AuthPrincipal principal) {
+        final var active = channels.listActive();
+        if (active.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var allowed = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channel : active.response()) {
+            if (canAccess(principal, channel)) {
+                allowed.add(channel);
+            }
+        }
+        return ExceptionalResponse.success(allowed);
+    }
+
+    private boolean canAccess(final AuthPrincipal principal, final AetherPersisted<ChannelDto> channel) {
+        return authorization.canAccessChannel(
+                principal, channel.metadata().id(), PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
+    }
+
+    private ExceptionalResponse<AetherPersisted<MessageDto>> readMessage(final UUID messageId) {
+        final var read = messages.read(e -> { }, AetherPrincipal.system(), messageId.toString());
+        if (read.wasNoError()) {
+            return ExceptionalResponse.success(read.response());
+        }
+        return ExceptionalResponse.failure();
+    }
+
+    private ExceptionalResponse<MessageCursor> resolveMarkTarget(final String channelId, final String upTo) {
+        if (Objects.isNull(upTo) || upTo.isBlank()) {
+            final var all = messages.list(e -> { }, AetherPrincipal.system());
+            if (all.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            AetherPersisted<MessageDto> newest = null;
+            for (final var item : all.response()) {
+                if (channelId.equals(item.resource().channelId())
+                        && (Objects.isNull(newest) || NEWEST_FIRST.compare(item, newest) < 0)) {
+                    newest = item;
+                }
+            }
+            if (Objects.isNull(newest)) {
+                return ExceptionalResponse.success(null);
+            }
+            return ExceptionalResponse.success(MessageCursor.of(newest.metadata().createdAt(), newest.metadata().id()));
+        }
+
+        final var trimmed = upTo.trim();
+        final var asUuid = ExceptionalSupplier.of(() -> UUID.fromString(trimmed)).execute();
+        if (asUuid.wasNoError()) {
+            final var found = readMessage(asUuid.response());
+            if (found.wasError() || !channelId.equals(found.response().resource().channelId())) {
+                return ExceptionalResponse.failure();
+            }
+            final var persisted = found.response();
+            return ExceptionalResponse.success(
+                    MessageCursor.of(persisted.metadata().createdAt(), persisted.metadata().id()));
+        }
+
+        final var asCursor = ExceptionalSupplier.of(() -> MessageCursor.decode(trimmed)).execute();
+        if (asCursor.wasNoError()) {
+            final var decoded = asCursor.response();
+            final var found = messages.read(e -> { }, AetherPrincipal.system(), decoded.id());
+            if (found.wasError() || !channelId.equals(found.response().resource().channelId())) {
+                return ExceptionalResponse.failure();
+            }
+            return ExceptionalResponse.success(decoded);
+        }
+        return ExceptionalResponse.failure();
+    }
+
+    private ExceptionalResponse<MarkedCursor> upsertCursor(final String agentId, final String channelId,
+            final String slug, final MessageCursor target) {
+        final var existing = loadAgentCursorRecords(agentId);
+        if (existing.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return upsertWithExisting(agentId, channelId, slug, target, existing.response().get(channelId));
+    }
+
+    private ExceptionalResponse<MarkedCursor> upsertWithExisting(final String agentId, final String channelId,
+            final String slug, final MessageCursor target, final AetherPersisted<ReadCursorDto> existing) {
+        if (Objects.nonNull(existing)) {
+            final var currentDecoded = ExceptionalSupplier.of(
+                    () -> MessageCursor.decode(existing.resource().lastReadCursor())).execute();
+            if (currentDecoded.wasNoError() && !target.isNewerThan(currentDecoded.response())) {
+                return ExceptionalResponse.success(new MarkedCursor(
+                        channelId, slug, existing.resource().lastReadMessageId(), existing.resource().lastReadCursor()));
+            }
+            final var encoded = target.encode();
+            final var dto = new ReadCursorDto(agentId, channelId, target.id(), encoded);
+            final var updated = cursors.update(e -> { }, AetherPrincipal.system(), existing.metadata().id(),
+                    dto, existing.metadata().version(), UpdateOptions.defaults());
+            if (updated.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            return ExceptionalResponse.success(new MarkedCursor(channelId, slug, target.id(), encoded));
+        }
+
+        final var encoded = target.encode();
+        final var dto = new ReadCursorDto(agentId, channelId, target.id(), encoded);
+        final var created = cursors.create(e -> { }, AetherPrincipal.system(), dto);
+        if (created.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(new MarkedCursor(channelId, slug, target.id(), encoded));
+    }
+
+    private ExceptionalResponse<Map<String, MessageCursor>> loadAgentCursors(final String agentId) {
+        final var records = loadAgentCursorRecords(agentId);
+        if (records.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var map = new HashMap<String, MessageCursor>();
+        for (final var entry : records.response().entrySet()) {
+            final var decoded = ExceptionalSupplier.of(
+                    () -> MessageCursor.decode(entry.getValue().resource().lastReadCursor())).execute();
+            if (decoded.wasNoError()) {
+                map.put(entry.getKey(), decoded.response());
+            }
+        }
+        return ExceptionalResponse.success(map);
+    }
+
+    private ExceptionalResponse<Map<String, AetherPersisted<ReadCursorDto>>> loadAgentCursorRecords(
+            final String agentId) {
+        final var listed = cursors.list(e -> { }, AetherPrincipal.system());
+        if (listed.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        final var byChannel = new HashMap<String, AetherPersisted<ReadCursorDto>>();
+        for (final var item : listed.response()) {
+            if (agentId.equals(item.resource().agentId())) {
+                byChannel.put(item.resource().channelId(), item);
+            }
+        }
+        return ExceptionalResponse.success(byChannel);
+    }
+
+    private static Map<String, List<AetherPersisted<MessageDto>>> groupMessagesByChannel(
+            final List<AetherPersisted<MessageDto>> allMessages,
+            final List<AetherPersisted<ChannelDto>> accessibleChannels) {
+        final var grouped = new HashMap<String, List<AetherPersisted<MessageDto>>>();
+        for (final var channel : accessibleChannels) {
+            grouped.put(channel.metadata().id(), new ArrayList<>());
+        }
+        for (final var message : allMessages) {
+            final var bucket = grouped.get(message.resource().channelId());
+            if (Objects.nonNull(bucket)) {
+                bucket.add(message);
+            }
+        }
+        return grouped;
+    }
+
+    private static void filterUnread(final List<AetherPersisted<MessageDto>> list,
+            final AfterBound explicitAfter, final MessageCursor storedCursor) {
+        if (Objects.nonNull(explicitAfter)) {
+            list.removeIf(m -> !explicitAfter.matches(m.metadata().createdAt(), m.metadata().id()));
+        } else if (Objects.nonNull(storedCursor)) {
+            list.removeIf(m -> !MessageCursor.of(m.metadata().createdAt(), m.metadata().id()).isNewerThan(storedCursor));
+        }
+    }
+}

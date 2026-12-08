@@ -18,6 +18,8 @@ import org.dempsay.utils.exceptional.api.ExceptionalResponse;
  * @since 1.0.0
  */
 public class AgentRegistryService implements AgentRegistryPort {
+    private static final int SEQ_RETRY_LIMIT = 5;
+
     private final AgentDtoStore store;
 
     public AgentRegistryService(final AgentDtoStore store) {
@@ -103,5 +105,43 @@ public class AgentRegistryService implements AgentRegistryPort {
         } else {
             return ExceptionalResponse.failure();
         }
+    }
+
+    @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateWake(final UUID agentId, final String wakeUrl,
+            final String wakeKey, final String wakeHeaderName, final String wakeChannelSlugs,
+            final Integer wakeCooldownSeconds) {
+        final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
+        if (!response.wasNoError()) {
+            return ExceptionalResponse.failure();
+        }
+
+        final var updated = response.response().resource().withWake(
+                wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds);
+        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
+                updated, response.response().metadata().version(), UpdateOptions.defaults());
+        if (updateResponse.wasNoError()) {
+            return ExceptionalResponse.success(updateResponse.response());
+        }
+        return ExceptionalResponse.failure();
+    }
+
+    @Override
+    public ExceptionalResponse<Long> incrementWakeSeq(final UUID agentId) {
+        for (int attempt = 0; attempt < SEQ_RETRY_LIMIT; attempt++) {
+            final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());
+            if (response.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            final var current = response.response().resource().wakeSeq();
+            final long next = (current == null ? 0L : current.longValue()) + 1L;
+            final var updated = response.response().resource().withWakeSeq(next);
+            final var saved = store.update(e -> { }, AetherPrincipal.system(), agentId.toString(),
+                    updated, response.response().metadata().version(), UpdateOptions.defaults());
+            if (saved.wasNoError()) {
+                return ExceptionalResponse.success(Long.valueOf(next));
+            }
+        }
+        return ExceptionalResponse.failure();
     }
 }

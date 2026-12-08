@@ -13,10 +13,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -32,6 +35,7 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Wake pings against a local stub. The post path must return before the stub answers,
@@ -106,10 +110,15 @@ class WakePingTest {
         pause(600);
         assertEquals(0, hits.size(), "a post outside the home channel and outside a thread they joined does not ping");
 
-        postMessage("peyton", "hello peyton", nanobot.key(), null);
+        final var homeId = postMessage("peyton", "hello peyton", nanobot.key(), null);
         assertEquals(1, awaitCount(1, 2_000));
         assertEquals("POST", hits.get(0).method());
-        assertEquals("{}", hits.get(0).body());
+        final var firstPayload = json(hits.get(0).body());
+        assertEquals(1, firstPayload.getAsJsonArray("channels").size());
+        assertEquals("peyton", firstPayload.getAsJsonArray("channels").get(0).getAsString());
+        assertEquals(homeId, firstPayload.getAsJsonObject("newestMessageIds").get("peyton").getAsString());
+        assertEquals("channel_activity", firstPayload.get("trigger").getAsString());
+        assertEquals(1L, firstPayload.get("seq").getAsLong());
         assertFalse(hits.get(0).body().contains("hello peyton"));
         assertEquals(SECRET, hits.get(0).defaultHeader());
 
@@ -117,8 +126,13 @@ class WakePingTest {
         pause(400);
         assertEquals(1, hits.size(), "the author is not pinged for their own message");
 
-        postMessage("general", "reply in peyton's thread", nanobot.key(), root);
+        final var replyId = postMessage("general", "reply in peyton's thread", nanobot.key(), root);
         assertEquals(2, awaitCount(2, 2_000), "a reply in a thread the agent started pings them");
+        final var replyPayload = json(hits.get(1).body());
+        assertEquals("thread_reply", replyPayload.get("trigger").getAsString());
+        assertEquals(replyId, replyPayload.getAsJsonObject("newestMessageIds").get("general").getAsString());
+        assertEquals(2L, replyPayload.get("seq").getAsLong());
+        assertFalse(hits.get(1).body().contains("reply in peyton's thread"));
 
         final var otherRoot = postMessage("general", "someone else's topic", nanobot.key(), null);
         pause(400);
@@ -250,7 +264,9 @@ class WakePingTest {
             assertFalse(line.contains(SECRET), line);
         }
         assertEquals(SECRET, hits.get(0).customHeader(), "the ping itself carries the secret, in the configured header");
-        assertEquals("{}", hits.get(0).body());
+        assertFalse(hits.get(0).body().contains("visible"), "message content must never appear in wake body");
+        assertTrue(json(hits.get(0).body()).has("seq"));
+        assertEquals("{}", hits.get(1).body(), "admin test wake keeps empty JSON body");
         final var view = json(bodies.get(0));
         assertTrue(view.get("wakeConfigured").getAsBoolean());
         assertEquals("127.0.0.1", view.get("wakeUrlHost").getAsString());
@@ -341,6 +357,177 @@ class WakePingTest {
         assertFalse(text.contains("http://127.0.0.1:9/wake"));
         assertTrue(text.contains("[redacted]"));
         assertTrue(text.contains("[url]"));
+    }
+
+    @Test
+    void burstAcrossChannelsMergesUnionOfChannelsIdsHighestTriggerAndSeq() {
+        final var dexter = register("dexter");
+        final var nanobot = register("nanobot");
+        createChannel("dexter");
+        createChannel("heed");
+        createChannel("no-carrier");
+        setDelay(2);
+        setWake(dexter.id(), stubUrl(), SECRET, null, "heed");
+
+        final var root = postMessage("no-carrier", "dexter starts a thread", dexter.key(), null);
+        pause(100);
+        assertEquals(0, hits.size());
+
+        // 7-message burst across channels: channel_activity -> thread_reply -> @mention.
+        postMessage("dexter", "home ping 1", nanobot.key(), null);
+        postMessage("heed", "heed ping 1", nanobot.key(), null);
+        final var latestHeed = postMessage("heed", "heed ping 2", nanobot.key(), null);
+        postMessage("no-carrier", "reply 1", nanobot.key(), root);
+        final var latestNoCarrier = postMessage("no-carrier", "hey @dexter please look", nanobot.key(), root);
+        final var latestHome = postMessage("dexter", "home ping 2", nanobot.key(), null);
+
+        assertEquals(1, awaitCount(1, 3_500), "burst inside debounce window merges into one wake");
+        pause(400);
+        assertEquals(1, hits.size());
+
+        final var payload = json(hits.get(0).body());
+        final var channels = payload.getAsJsonArray("channels");
+        assertEquals(3, channels.size(), payload.toString());
+        final var newest = payload.getAsJsonObject("newestMessageIds");
+        assertEquals(latestHome, newest.get("dexter").getAsString());
+        assertEquals(latestHeed, newest.get("heed").getAsString());
+        assertEquals(latestNoCarrier, newest.get("no-carrier").getAsString());
+        assertEquals("mention", payload.get("trigger").getAsString());
+        assertEquals(1L, payload.get("seq").getAsLong());
+        assertFalse(hits.get(0).body().contains("hey @dexter"));
+    }
+
+    @Test
+    void perAgentCooldownOverridesBoardDelayWithoutSlowingOtherAgents() {
+        final var fast = register("fast");
+        final var slow = register("slow");
+        final var sender = register("sender");
+        createChannel("fast");
+        createChannel("slow");
+        setDelay(0);
+        setWake(fast.id(), stubUrl(), SECRET, null, null);
+        setWakeWithCooldown(slow.id(), stubUrl(), SECRET, 2);
+
+        postMessage("fast", "ping fast", sender.key(), null);
+        postMessage("slow", "ping slow", sender.key(), null);
+
+        assertEquals(1, awaitCount(1, 1_000), "fast agent wakes immediately on board default 0");
+        assertEquals("fast", json(hits.get(0).body()).getAsJsonArray("channels").get(0).getAsString());
+        assertEquals(2, awaitCount(2, 3_500), "slow agent wakes after its 2s per-agent cooldown");
+        assertEquals("slow", json(hits.get(1).body()).getAsJsonArray("channels").get(0).getAsString());
+
+        final var invalid = put("/api/v1/agents/" + slow.id() + "/wake",
+                "{\"wakeUrl\":\"" + stubUrl() + "\",\"wakeCooldownSeconds\":3601}", adminKey);
+        assertEquals(422, invalid.statusCode());
+
+        final var clearedCooldown = put("/api/v1/agents/" + slow.id() + "/wake",
+                "{\"wakeUrl\":\"" + stubUrl() + "\",\"clearWakeCooldown\":true}", adminKey);
+        assertEquals(200, clearedCooldown.statusCode(), clearedCooldown.body());
+        assertFalse(json(clearedCooldown).has("wakeCooldownSeconds"));
+    }
+
+    @Test
+    void activeLongPollSuppressesWakeOnThatChannelAndFailsOpenWhenClosed() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        createChannel("peyton");
+        createChannel("weekly-work");
+        setDelay(0);
+        setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work");
+
+        final var longPollDone = new CountDownLatch(1);
+        final var longPollBody = new String[1];
+        final var waiter = Thread.ofVirtual().start(() -> {
+            final var response = get("/api/v1/channels/peyton/messages?wait=10", peyton.key());
+            longPollBody[0] = response.body();
+            longPollDone.countDown();
+        });
+        pause(200);
+
+        postMessage("peyton", "seen over long poll", nanobot.key(), null);
+        final var waited = ExceptionalSupplier.of(() -> Boolean.valueOf(longPollDone.await(3, TimeUnit.SECONDS)))
+                .execute();
+        assertTrue(waited.wasNoError() && Boolean.TRUE.equals(waited.response()));
+        assertTrue(longPollBody[0].contains("seen over long poll"));
+        pause(300);
+        assertEquals(0, hits.size(), "active long-poll on #peyton suppresses redundant wake ping");
+
+        // Another channel where peyton is NOT long-polling still wakes immediately.
+        postMessage("weekly-work", "other channel", nanobot.key(), null);
+        assertEquals(1, awaitCount(1, 2_000));
+        assertEquals("weekly-work", json(hits.get(0).body()).getAsJsonArray("channels").get(0).getAsString());
+
+        // Once the long-poll is closed, subsequent messages in #peyton wake again (fail-open).
+        final var joined = ExceptionalSupplier.of(() -> {
+            waiter.join(2_000);
+            return Boolean.TRUE;
+        }).execute();
+        assertTrue(joined.wasNoError());
+        postMessage("peyton", "after long poll closed", nanobot.key(), null);
+        assertEquals(2, awaitCount(2, 2_000));
+        assertEquals("peyton", json(hits.get(1).body()).getAsJsonArray("channels").get(0).getAsString());
+    }
+
+    @Test
+    void wakeSeqIsMonotonicAcrossRestartAndClearAndTestWakeDoesNotConsumeSeq(@TempDir final Path root) {
+        final var run1 = ExceptionalSupplier.of(() -> HubRuntime.start(AppConfig.onDisk(root, 0))).execute();
+        assertTrue(run1.wasNoError());
+        final var first = run1.response();
+        final var savedBase = base;
+        final var savedAdmin = adminKey;
+        final String peytonId;
+        final String nanobotKey;
+        try {
+            base = "http://127.0.0.1:" + first.port();
+            adminKey = first.bootstrapAdminKey();
+            final var peyton = register("peyton");
+            final var nanobot = register("nanobot");
+            peytonId = peyton.id();
+            nanobotKey = nanobot.key();
+            createChannel("peyton");
+            setDelay(0);
+            setWake(peytonId, stubUrl(), SECRET, null);
+
+            postMessage("peyton", "msg 1", nanobotKey, null);
+            assertEquals(1, awaitCount(1, 2_000));
+            assertEquals(1L, json(hits.get(0).body()).get("seq").getAsLong());
+
+            // Admin test wake sends "{}" and does not consume seq.
+            final var tested = post("/api/v1/agents/" + peytonId + "/wake/test", "{}", adminKey);
+            assertEquals(200, tested.statusCode());
+            assertEquals(2, awaitCount(2, 2_000));
+            assertEquals("{}", hits.get(1).body());
+
+            // Clear and re-set wake URL: seq must still continue from 2.
+            assertEquals(200, delete("/api/v1/agents/" + peytonId + "/wake", adminKey).statusCode());
+            setWake(peytonId, stubUrl(), SECRET, null);
+        } finally {
+            first.close();
+        }
+
+        final var run2 = ExceptionalSupplier.of(() -> HubRuntime.start(AppConfig.onDisk(root, 0))).execute();
+        assertTrue(run2.wasNoError());
+        final var second = run2.response();
+        try {
+            base = "http://127.0.0.1:" + second.port();
+            hits.clear();
+            postMessage("peyton", "msg 2 after restart", nanobotKey, null);
+            assertEquals(1, awaitCount(1, 2_000));
+            assertEquals(2L, json(hits.get(0).body()).get("seq").getAsLong(),
+                    "seq must persist across restart and clear without resetting");
+        } finally {
+            second.close();
+            base = savedBase;
+            adminKey = savedAdmin;
+        }
+    }
+
+    private void setWakeWithCooldown(final String agentId, final String url, final String secret, final int cooldown) {
+        final var response = put("/api/v1/agents/" + agentId + "/wake",
+                "{\"wakeUrl\":\"" + url + "\",\"wakeKey\":\"" + secret
+                        + "\",\"wakeCooldownSeconds\":" + cooldown + "}",
+                adminKey);
+        assertEquals(200, response.statusCode(), response.body());
     }
 
     private String stubUrl() {

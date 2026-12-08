@@ -15,6 +15,7 @@ import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.core.port.AgentRegistryPort;
 import org.dempsay.agenthub.core.port.WakeCredentials;
 import org.dempsay.agenthub.core.port.WakeSettingsPort;
+import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
 import org.dempsay.agenthub.core.port.WakeSettingsView;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
@@ -50,10 +51,17 @@ public final class WakeSettingsService implements WakeSettingsPort {
     @Override
     public ExceptionalResponse<WakeSettingsView> replace(final UUID agentId, final String wakeUrl, final String wakeKey,
             final String wakeHeaderName, final String wakeChannelSlugs) {
-        if (WakeRules.urlProblem(wakeUrl) != null
-                || WakeRules.keyProblem(wakeKey) != null
-                || WakeRules.headerProblem(wakeHeaderName) != null
-                || WakeRules.slugsProblem(wakeChannelSlugs) != null) {
+        return replace(agentId, new WakeSettingsUpdate(wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, null, false));
+    }
+
+    @Override
+    public ExceptionalResponse<WakeSettingsView> replace(final UUID agentId, final WakeSettingsUpdate update) {
+        if (Objects.isNull(update)
+                || WakeRules.urlProblem(update.wakeUrl()) != null
+                || WakeRules.keyProblem(update.wakeKey()) != null
+                || WakeRules.headerProblem(update.wakeHeaderName()) != null
+                || WakeRules.slugsProblem(update.wakeChannelSlugs()) != null
+                || !update.clearWakeCooldown() && WakeRules.cooldownProblem(update.wakeCooldownSeconds()) != null) {
             return ExceptionalResponse.failure();
         }
         final var found = agents.get(agentId);
@@ -61,13 +69,24 @@ public final class WakeSettingsService implements WakeSettingsPort {
             return ExceptionalResponse.failure();
         }
         final var agent = found.response().resource();
-        final var newKey = Objects.isNull(wakeKey) ? agent.wakeKey() : blankToNull(wakeKey);
-        final var newHeader = Objects.isNull(wakeHeaderName) ? agent.wakeHeaderName() : blankToNull(wakeHeaderName);
+        final var newKey = Objects.isNull(update.wakeKey()) ? agent.wakeKey() : blankToNull(update.wakeKey());
+        final var newHeader = Objects.isNull(update.wakeHeaderName())
+                ? agent.wakeHeaderName()
+                : blankToNull(update.wakeHeaderName());
         final String storedHeader = Objects.isNull(newHeader) ? null : newHeader.trim();
-        final var newSlugs = Objects.isNull(wakeChannelSlugs)
+        final var newSlugs = Objects.isNull(update.wakeChannelSlugs())
                 ? agent.wakeChannelSlugs()
-                : WakeRules.normalizeSlugs(wakeChannelSlugs);
-        final var updated = agents.updateWake(agentId, wakeUrl.trim(), newKey, storedHeader, newSlugs);
+                : WakeRules.normalizeSlugs(update.wakeChannelSlugs());
+        final Integer newCooldown;
+        if (update.clearWakeCooldown()) {
+            newCooldown = null;
+        } else if (Objects.nonNull(update.wakeCooldownSeconds())) {
+            newCooldown = update.wakeCooldownSeconds();
+        } else {
+            newCooldown = agent.wakeCooldownSeconds();
+        }
+        final var updated = agents.updateWake(
+                agentId, update.wakeUrl().trim(), newKey, storedHeader, newSlugs, newCooldown);
         if (updated.wasError()) {
             return ExceptionalResponse.failure();
         }
@@ -76,11 +95,33 @@ public final class WakeSettingsService implements WakeSettingsPort {
 
     @Override
     public ExceptionalResponse<WakeSettingsView> clear(final UUID agentId) {
-        final var updated = agents.updateWake(agentId, null, null, null, null);
+        final var updated = agents.updateWake(agentId, null, null, null, null, null);
         if (updated.wasError()) {
             return ExceptionalResponse.failure();
         }
         return ExceptionalResponse.success(toView(updated.response()));
+    }
+
+    @Override
+    public int effectiveDelaySeconds(final UUID agentId) {
+        if (Objects.nonNull(agentId)) {
+            final var found = agents.get(agentId);
+            if (found.wasNoError()) {
+                final var cooldown = found.response().resource().wakeCooldownSeconds();
+                if (Objects.nonNull(cooldown) && WakeRules.cooldownAllowed(cooldown.intValue())) {
+                    return cooldown.intValue();
+                }
+            }
+        }
+        return delaySeconds();
+    }
+
+    @Override
+    public ExceptionalResponse<Long> nextSeq(final UUID agentId) {
+        if (Objects.isNull(agentId)) {
+            return ExceptionalResponse.failure();
+        }
+        return agents.incrementWakeSeq(agentId);
     }
 
     @Override
@@ -149,7 +190,8 @@ public final class WakeSettingsService implements WakeSettingsPort {
                 configured,
                 configured ? WakeRules.host(agent.wakeUrl()) : null,
                 WakeRules.effectiveHeader(agent.wakeHeaderName()),
-                agent.wakeChannelSlugs());
+                agent.wakeChannelSlugs(),
+                agent.wakeCooldownSeconds());
     }
 
     private static String blankToNull(final String value) {

@@ -8,6 +8,7 @@ import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.agenthub.core.port.CredentialServicePort;
 import org.dempsay.agenthub.core.port.MessagePort;
 import org.dempsay.agenthub.core.port.NotificationPort;
+import org.dempsay.agenthub.core.port.ReadCursorPort;
 import org.dempsay.agenthub.core.port.WakeSettingsPort;
 
 /**
@@ -26,6 +27,7 @@ import org.dempsay.agenthub.core.port.WakeSettingsPort;
  * @param notifications wake-up sink handed to the message service
  * @param bootstrap first-start administrator bootstrap
  * @param wakeSettings per-agent wake URLs and the board-wide debounce delay
+ * @param readCursors per-(agent, channel) read cursors and unread sweeps
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0
  */
@@ -38,5 +40,6 @@ public record HubServiceGraph(
         AuthorizationPort authorization,
         NotificationPort notifications,
         BootstrapCredentialPort bootstrap,
-        WakeSettingsPort wakeSettings) {
+        WakeSettingsPort wakeSettings,
+        ReadCursorPort readCursors) {
 }

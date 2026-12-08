@@ -41,10 +41,10 @@ public final class HubRuntime implements AutoCloseable {
         final HttpAdapter http = new HttpAdapter(config.port(), config.bindAddress());
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
-        final var notifier = new AgentWakeNotifier(pinger);
+        final var notifier = new AgentWakeNotifier(pinger, wakeups);
         final var graph = HubServiceFactory.create(config.persistent(), config.dataDir(),
                 config.pbkdf2Iterations(),
-                new CompositeNotificationPort(new WakeupNotificationPort(wakeups), notifier));
+                new CompositeNotificationPort(notifier, new WakeupNotificationPort(wakeups)));
         notifier.attach(graph);
         pinger.attach(graph.wakeSettings());
 

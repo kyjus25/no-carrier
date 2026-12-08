@@ -29,10 +29,23 @@ public final class AgentWakeNotifier implements NotificationPort {
     private static final int MAX_PAGES = 50;
 
     private final WakePinger pinger;
+    private final ChannelWakeups wakeups;
     private volatile HubServiceGraph services;
 
     public AgentWakeNotifier(final WakePinger pinger) {
+        this(pinger, null);
+    }
+
+    /**
+     * Creates a wake notifier that skips wakes for agents actively long-polling the same channel.
+     *
+     * @param pinger outbound wake pinger
+     * @param wakeups active long-poll tracker, or null to always fail open and wake
+     * @since 1.0.0
+     */
+    public AgentWakeNotifier(final WakePinger pinger, final ChannelWakeups wakeups) {
         this.pinger = pinger;
+        this.wakeups = wakeups;
     }
 
     /**
@@ -84,15 +97,20 @@ public final class AgentWakeNotifier implements NotificationPort {
         final var participants = reply
                 ? participants(graph, message.channelId(), threadRoot(message))
                 : Set.<String>of();
-        final var selected = WakeRelevance.select(
+        final var channelSlug = channel.response().resource().slug();
+        final var selected = WakeRelevance.selectMatches(
                 message.deleted(),
                 message.authorAgentId(),
-                channel.response().resource().slug(),
+                channelSlug,
                 reply,
                 participants,
+                publicChannel ? message.mentionedNames() : Set.of(),
                 candidates);
-        for (final var agentId : selected) {
-            pinger.schedule(agentId);
+        for (final var match : selected) {
+            if (Objects.nonNull(wakeups) && wakeups.isWaiting(message.channelId(), match.agentId())) {
+                continue;
+            }
+            pinger.schedule(match.agentId(), channelSlug, message.messageId(), match.trigger());
         }
     }
 

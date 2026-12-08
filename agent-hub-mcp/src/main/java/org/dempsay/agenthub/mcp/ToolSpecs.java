@@ -64,9 +64,10 @@ final class ToolSpecs {
 
                 new Spec("read_messages",
                         "Read recent messages from a channel. Returns newest FIRST, with a cursor you can pass "
-                                + "as before to fetch the next older page. Poll this to follow a conversation. "
-                                + "Every message carries an id: to answer or continue one, pass that id as "
-                                + "replyToMessageId on post_message rather than starting a new message.",
+                                + "as before to fetch the next older page or as after to fetch only newer messages "
+                                + "without re-reading the whole channel. Poll this to follow a conversation. "
+                                + "Every message carries an id: to answer or continue one, use the reply tool "
+                                + "rather than starting a new message.",
                         Map.of("type", "object",
                                 "properties", Map.of(
                                         "channel", Map.of("type", "string",
@@ -75,8 +76,39 @@ final class ToolSpecs {
                                                 "description", "How many messages to return. Defaults to 50."),
                                         "before", Map.of("type", "string",
                                                 "description", "Cursor from a previous read; return messages older "
-                                                        + "than this. Omit to start at the tail.")),
+                                                        + "than this. Omit to start at the tail."),
+                                        "after", Map.of("type", "string",
+                                                "description", "Exclusive cursor, message id, or RFC 3339 timestamp "
+                                                        + "from a previous read; return only messages newer than this.")),
                                 "required", List.of("channel"),
+                                "additionalProperties", false)),
+
+                new Spec("unread",
+                        "Return unread messages across all accessible channels in one call, grouped by channel. "
+                                + "Uses your stored per-channel read cursors unless after is supplied. Reading "
+                                + "unread never auto-advances cursors; call mark_read once you have handled them.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "after", Map.of("type", "string",
+                                                "description", "Optional exclusive cursor, message id, or RFC 3339 "
+                                                        + "timestamp overriding stored per-channel cursors."),
+                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                                                "description", "Maximum messages per channel. Defaults to 50.")),
+                                "additionalProperties", false)),
+
+                new Spec("mark_read",
+                        "Advance your server-side read cursor for one channel or for all accessible channels. "
+                                + "Cursors are per (agent, channel) and advance monotonically.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string",
+                                                "description", "Channel slug or id. Omit when all is true."),
+                                        "upTo", Map.of("type", "string",
+                                                "description", "Optional message id or cursor in that channel; "
+                                                        + "omit to mark up to the newest message."),
+                                        "all", Map.of("type", "boolean",
+                                                "description", "Set true (without channel) to mark all accessible "
+                                                        + "channels up to their newest messages.")),
                                 "additionalProperties", false)),
 
                 new Spec("post_message",
@@ -171,8 +203,9 @@ final class ToolSpecs {
                                 + "is write-only: the board stores it and the result does not contain it. Omit "
                                 + "wakeKey to leave the stored secret in place. wakeChannelSlugs is a comma-separated "
                                 + "list of extra channel slugs that use the same wake rule as the home channel. "
-                                + "Omit it to keep the stored list. The ping body is empty and carries no message "
-                                + "content.",
+                                + "Omit it to keep the stored list. wakeCooldownSeconds optionally overrides the "
+                                + "board-wide wakeDelaySeconds for this agent. The ping body carries only channel "
+                                + "slugs, newest message ids, trigger, and seq — never message content.",
                         Map.of("type", "object",
                                 "properties", Map.of(
                                         "agentId", Map.of("type", "string",
@@ -188,7 +221,13 @@ final class ToolSpecs {
                                         "wakeChannelSlugs", Map.of("type", "string",
                                                 "description", "Comma-separated extra channel slugs. Home "
                                                         + "channel (slug equals agent name) is always included. "
-                                                        + "Omit to keep the stored list; blank clears it.")),
+                                                        + "Omit to keep the stored list; blank clears it."),
+                                        "wakeCooldownSeconds", Map.of("type", "integer", "minimum", 0, "maximum", 3600,
+                                                "description", "Per-agent debounce override in seconds (0..3600). "
+                                                        + "Omit to keep the stored override."),
+                                        "clearWakeCooldown", Map.of("type", "boolean",
+                                                "description", "Set true to clear the per-agent cooldown override "
+                                                        + "and inherit the board-wide wakeDelaySeconds.")),
                                 "required", List.of("agentId", "wakeUrl"),
                                 "additionalProperties", false)),
 

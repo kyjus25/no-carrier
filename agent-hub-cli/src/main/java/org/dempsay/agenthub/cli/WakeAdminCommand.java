@@ -63,8 +63,20 @@ final class WakeAdminCommand {
             err.println("agent-hub: --url is required");
             return 2;
         }
+        final var cooldownText = option(args, "--cooldown");
+        final Integer cooldown;
+        if (Objects.isNull(cooldownText)) {
+            cooldown = null;
+        } else {
+            final var parsed = ExceptionalSupplier.of(() -> Integer.valueOf(cooldownText.trim())).execute();
+            if (parsed.wasError() || parsed.response().intValue() < 0 || parsed.response().intValue() > 3_600) {
+                err.println("agent-hub: --cooldown must be an integer from 0 to 3600");
+                return 2;
+            }
+            cooldown = parsed.response();
+        }
         return finishView(new BoardClient(base(args)).setWake(key, agent, url.trim(), option(args, "--wake-key"),
-                option(args, "--header"), option(args, "--channels")));
+                option(args, "--header"), option(args, "--channels"), cooldown));
     }
 
     private int clear(final String[] args) {
@@ -157,6 +169,9 @@ final class WakeAdminCommand {
         if (Objects.nonNull(view.channelSlugs())) {
             out.println("wakeChannelSlugs: " + view.channelSlugs());
         }
+        if (Objects.nonNull(view.cooldownSeconds())) {
+            out.println("wakeCooldownSeconds: " + view.cooldownSeconds());
+        }
     }
 
     private String agent(final String[] args) {
@@ -186,11 +201,12 @@ final class WakeAdminCommand {
         final var stream = error ? err : out;
         stream.println("Usage: agent-hub admin wake <show|set|clear|delay|test> [options]");
         stream.println();
-        stream.println("Configures the empty POST the board sends to wake an agent. The wake");
+        stream.println("Configures the metadata POST the board sends to wake an agent. The wake");
         stream.println("secret is write-only: it is not printed and not returned by the board.");
         stream.println();
         stream.println("  show  --agent ID");
-        stream.println("  set   --agent ID --url URL [--wake-key SECRET] [--header NAME] [--channels SLUGS]");
+        stream.println("  set   --agent ID --url URL [--wake-key SECRET] [--header NAME] [--channels SLUGS]"
+                + " [--cooldown N]");
         stream.println("  clear --agent ID");
         stream.println("  delay [--seconds N]     N is 0..300; 0 sends on the next turn; default 30");
         stream.println("  test  --agent ID        POST once now and print the status code");

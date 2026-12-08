@@ -7,7 +7,8 @@
             AgentDto.class,
             AgentCredentialDto.class,
             ChannelDto.class,
-            MessageDto.class
+            MessageDto.class,
+            ReadCursorDto.class
         },
         singletonFilesystem = {
             HubSettingsDto.class
@@ -20,3 +21,4 @@ import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.HubSettingsDto;
 import org.dempsay.agenthub.api.model.MessageDto;
+import org.dempsay.agenthub.api.model.ReadCursorDto;

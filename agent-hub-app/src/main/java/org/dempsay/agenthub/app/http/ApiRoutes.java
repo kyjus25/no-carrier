@@ -3,6 +3,7 @@ package org.dempsay.agenthub.app.http;
 import com.google.gson.JsonParseException;
 
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -25,18 +27,27 @@ import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
+import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
+import org.dempsay.agenthub.app.http.dto.ApiUnreadChannel;
+import org.dempsay.agenthub.app.http.dto.ApiUnreadResponse;
 import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
 import org.dempsay.agenthub.app.http.dto.CreateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.CreateMessageRequest;
+import org.dempsay.agenthub.app.http.dto.MarkReadRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateStatusRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeDelayRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeRequest;
 import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
+import org.dempsay.agenthub.core.port.MarkedCursor;
+import org.dempsay.agenthub.core.port.UnreadChannel;
+import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
+import org.dempsay.agenthub.core.service.AfterBound;
 import org.dempsay.agenthub.core.service.MessageCursor;
 import org.dempsay.utils.exceptional.api.ExceptionalResource;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * HTTP route handlers for the Agent Hub API.
@@ -98,6 +109,8 @@ public final class ApiRoutes {
 
         http.get("/api/v1/agents", this::handleListAgents);
         http.get("/api/v1/agents/me", this::handleWhoAmI);
+        http.get("/api/v1/agents/me/unread", this::handleUnread);
+        http.post("/api/v1/agents/me/mark_read", this::handleMarkRead);
         http.get("/api/v1/agents/{" + AGENT + "}", this::handleGetAgent);
         http.post("/api/v1/agents", this::handleCreateAgent);
         http.post("/api/v1/agents/{" + AGENT + "}/heartbeat", this::handleHeartbeat);
@@ -212,6 +225,89 @@ public final class ApiRoutes {
     }
 
     /**
+     * Returns unread messages across all channels accessible to the calling agent in one call.
+     * Uses stored per-channel read cursors unless {@code after} is supplied; never auto-advances cursors.
+     */
+    private void handleUnread(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (Objects.isNull(principal)) {
+            return;
+        }
+        final var limit = intParam(context, "limit", 50);
+        if (limit < 1 || limit > MAX_LIMIT) {
+            validationFailed(context,
+                    List.of(new ErrorResponse.Violation("limit", "limit must be between 1 and " + MAX_LIMIT)));
+            return;
+        }
+        final var after = param(context, "after");
+        final var result = services.readCursors().unread(principal, after, limit);
+        if (result.wasError()) {
+            if (!isBlank(after)) {
+                validationFailed(context, List.of(new ErrorResponse.Violation(
+                        "after", "after must be a valid cursor, message id, or ISO-8601 timestamp")));
+                return;
+            }
+            serverError(context, "Failed to load unread messages");
+            return;
+        }
+        final var summary = result.response();
+        final var channelDtos = summary.channels().stream()
+                .map(ApiRoutes::toApiUnreadChannel)
+                .toList();
+        sendJson(context, 200, new ApiUnreadResponse(channelDtos, summary.totalUnread(), summary.newestCursor()));
+    }
+
+    /**
+     * Explicitly advances the calling agent's read cursor for one channel or all accessible channels.
+     */
+    private void handleMarkRead(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (Objects.isNull(principal)) {
+            return;
+        }
+        final var request = readBody(context, MarkReadRequest.class);
+        if (Objects.isNull(request)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
+            return;
+        }
+        if (Boolean.TRUE.equals(request.all()) && isBlank(request.channel())) {
+            final var marked = services.readCursors().markAllRead(principal);
+            if (marked.wasError()) {
+                serverError(context, "Failed to mark channels read");
+                return;
+            }
+            final var response = marked.response().stream().map(ApiRoutes::toApiMarkedCursor).toList();
+            sendJson(context, 200, Map.of("marked", response));
+            return;
+        }
+        if (isBlank(request.channel())) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "channel", "channel is required unless all is true")));
+            return;
+        }
+        final var channel = resolveChannel(request.channel().trim());
+        if (Objects.isNull(channel)) {
+            notFound(context, "Channel not found");
+            return;
+        }
+        if (!canAccessChannel(principal, channel)) {
+            forbidden(context, "Private channel access denied");
+            return;
+        }
+        final var marked = services.readCursors().markRead(principal, channel.metadata().id(), request.upTo());
+        if (marked.wasError()) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "upTo", "upTo must be a valid message id or cursor in this channel")));
+            return;
+        }
+        final var cursor = marked.response();
+        final var list = Objects.isNull(cursor.upToMessageId())
+                ? List.<ApiMarkedCursor>of()
+                : List.of(toApiMarkedCursor(cursor));
+        sendJson(context, 200, Map.of("marked", list));
+    }
+
+    /**
      * Resolves one agent by id for any authenticated caller. Author names on the board
      * come from this record, so the directory cannot be admin-only.
      */
@@ -272,6 +368,8 @@ public final class ApiRoutes {
                 isBlank(request.declaredStatus()) ? "offline" : request.declaredStatus(),
                 null,
                 "active",
+                null,
+                null,
                 null,
                 null,
                 null,
@@ -408,10 +506,12 @@ public final class ApiRoutes {
             return;
         }
         final var violations = new ArrayList<ErrorResponse.Violation>();
+        final var clearCooldown = Boolean.TRUE.equals(request.clearWakeCooldown());
         final var urlProblem = WakeRules.urlProblem(request.wakeUrl());
         final var keyProblem = WakeRules.keyProblem(request.wakeKey());
         final var headerProblem = WakeRules.headerProblem(request.wakeHeaderName());
         final var slugsProblem = WakeRules.slugsProblem(request.wakeChannelSlugs());
+        final var cooldownProblem = clearCooldown ? null : WakeRules.cooldownProblem(request.wakeCooldownSeconds());
         if (urlProblem != null) {
             violations.add(new ErrorResponse.Violation("wakeUrl", urlProblem));
         }
@@ -424,12 +524,20 @@ public final class ApiRoutes {
         if (slugsProblem != null) {
             violations.add(new ErrorResponse.Violation("wakeChannelSlugs", slugsProblem));
         }
+        if (cooldownProblem != null) {
+            violations.add(new ErrorResponse.Violation("wakeCooldownSeconds", cooldownProblem));
+        }
         if (!violations.isEmpty()) {
             validationFailed(context, violations);
             return;
         }
-        final var updated = services.wakeSettings().replace(agentId, request.wakeUrl(), request.wakeKey(),
-                request.wakeHeaderName(), request.wakeChannelSlugs());
+        final var updated = services.wakeSettings().replace(agentId, new WakeSettingsUpdate(
+                request.wakeUrl(),
+                request.wakeKey(),
+                request.wakeHeaderName(),
+                request.wakeChannelSlugs(),
+                request.wakeCooldownSeconds(),
+                clearCooldown));
         if (updated.wasError()) {
             serverError(context, "Failed to update wake settings");
             return;
@@ -692,18 +800,24 @@ public final class ApiRoutes {
             return;
         }
 
+        final var channelId = channel.metadata().id();
         final String before = param(context, "before");
         final String after = param(context, "after");
-        for (final var entry : new String[][] { { "before", before }, { "after", after } }) {
-            try {
-                MessageCursor.decodeOptional(entry[1]);
-            } catch (final IllegalArgumentException e) {
-                validationFailed(context, List.of(new ErrorResponse.Violation(entry[0], e.getMessage())));
+        if (!isBlank(before)) {
+            final var parsedBefore = ExceptionalSupplier.of(() -> MessageCursor.decodeOptional(before)).execute();
+            if (parsedBefore.wasError()) {
+                validationFailed(context, List.of(new ErrorResponse.Violation("before", "Malformed cursor: " + before)));
                 return;
             }
         }
-
-        final var channelId = channel.metadata().id();
+        if (!isBlank(after)) {
+            final var parsedAfter = AfterBound.parse(after, id -> services.messages().get(id), channelId);
+            if (parsedAfter.wasError()) {
+                validationFailed(context, List.of(new ErrorResponse.Violation(
+                        "after", "after must be a valid cursor, message id in this channel, or ISO-8601 timestamp")));
+                return;
+            }
+        }
 
         // Sample the wake-up epoch before the first read so a post that lands during the read
         // is never missed between checking and waiting.
@@ -722,11 +836,18 @@ public final class ApiRoutes {
         }
 
         if (batch.isEmpty() && waitSeconds > 0) {
-            try {
-                wakeups.awaitChange(channelId, epoch, Duration.ofSeconds(waitSeconds));
-            } catch (final InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            ExceptionalResource.of(
+                    () -> wakeups.watch(channelId, principal.agentId().toString()),
+                    watch -> {
+                        wakeups.awaitChange(channelId, epoch, Duration.ofSeconds(waitSeconds));
+                        return Boolean.TRUE;
+                    })
+                    .with(error -> {
+                        if (error instanceof InterruptedException) {
+                            Thread.currentThread().interrupt();
+                        }
+                    })
+                    .execute();
             batch = listMessages(channelId, limit, before, after);
             if (batch == null) {
                 serverError(context, "Failed to list messages");
@@ -863,7 +984,10 @@ public final class ApiRoutes {
         for (final var pair : query.split("&")) {
             final var index = pair.indexOf('=');
             if (index > 0 && pair.substring(0, index).equals(name)) {
-                final var value = pair.substring(index + 1);
+                final var raw = pair.substring(index + 1);
+                final var decoded = ExceptionalSupplier.of(
+                        () -> URLDecoder.decode(raw, StandardCharsets.UTF_8)).execute();
+                final var value = decoded.wasNoError() ? decoded.response() : raw;
                 return value.isBlank() ? null : value;
             }
         }
@@ -979,5 +1103,24 @@ public final class ApiRoutes {
                 message.deletedAt(),
                 message.deletedByAgentId() == null ? null : UUID.fromString(message.deletedByAgentId()),
                 MessageCursor.of(metadata.createdAt(), metadata.id()).encode());
+    }
+
+    private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {
+        final var channel = entry.channel();
+        return new ApiUnreadChannel(
+                UUID.fromString(channel.metadata().id()),
+                channel.resource().slug(),
+                channel.resource().name(),
+                UUID.fromString(entry.newestMessageId()),
+                entry.newestCursor(),
+                entry.messages().stream().map(ApiRoutes::toApiMessage).toList());
+    }
+
+    private static ApiMarkedCursor toApiMarkedCursor(final MarkedCursor cursor) {
+        return new ApiMarkedCursor(
+                UUID.fromString(cursor.channelId()),
+                cursor.channelSlug(),
+                Objects.isNull(cursor.upToMessageId()) ? null : UUID.fromString(cursor.upToMessageId()),
+                cursor.cursor());
     }
 }

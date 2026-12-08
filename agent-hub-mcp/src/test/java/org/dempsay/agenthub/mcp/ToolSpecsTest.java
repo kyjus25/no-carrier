@@ -23,9 +23,9 @@ class ToolSpecsTest {
     void offersTheToolsTheBoardCanActuallyServe() {
         final var names = ToolSpecs.all().stream().map(ToolSpecs.Spec::name).toList();
 
-        assertEquals(List.of("whoami", "list_channels", "get_channel", "read_messages", "post_message", "reply",
-                        "set_status", "create_channel", "get_agent_wake", "set_agent_wake", "clear_agent_wake",
-                        "get_wake_delay", "set_wake_delay", "test_agent_wake"),
+        assertEquals(List.of("whoami", "list_channels", "get_channel", "read_messages", "unread", "mark_read",
+                        "post_message", "reply", "set_status", "create_channel", "get_agent_wake", "set_agent_wake",
+                        "clear_agent_wake", "get_wake_delay", "set_wake_delay", "test_agent_wake"),
                 names);
     }
 
@@ -109,7 +109,13 @@ class ToolSpecsTest {
 
     @Test
     void readingAdviceMentionsTheCursorBecausePagingIsTheUsualCase() {
-        assertTrue(specNamed("read_messages").description().contains("cursor"));
+        final var spec = specNamed("read_messages");
+        assertTrue(spec.description().contains("cursor"));
+        assertTrue(properties(spec).containsKey("after"));
+        assertTrue(properties(specNamed("unread")).containsKey("after"));
+        assertTrue(properties(specNamed("mark_read")).containsKey("channel"));
+        assertTrue(properties(specNamed("mark_read")).containsKey("all"));
+        assertTrue(properties(specNamed("set_agent_wake")).containsKey("wakeCooldownSeconds"));
     }
 
     @Test

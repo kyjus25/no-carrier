@@ -73,6 +73,17 @@ public class ChannelService implements ChannelPort {
     }
 
     @Override
+    public ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listActive() {
+        final var response = store.list(e -> { }, AetherPrincipal.system());
+        if (response.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(response.response().stream()
+            .filter(c -> !Boolean.TRUE.equals(c.resource().deleted()))
+            .collect(Collectors.toList()));
+    }
+
+    @Override
     public ExceptionalResponse<AetherPersisted<ChannelDto>> updateName(final UUID channelId, final String name) {
         final var response = store.read(e -> { }, AetherPrincipal.system(), channelId.toString());
         if (!response.wasNoError()) {

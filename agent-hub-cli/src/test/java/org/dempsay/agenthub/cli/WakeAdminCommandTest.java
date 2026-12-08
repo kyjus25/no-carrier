@@ -71,16 +71,22 @@ class WakeAdminCommandTest {
             assertTrue(setDelay.out().contains("wakeDelaySeconds: 0"), setDelay.out());
 
             final var set = cli("admin", "wake", "set", "--agent", agentId, "--url", url, "--wake-key", SECRET,
-                    "--channels", "weekly-work", "--base", base, "--key", adminKey);
+                    "--channels", "weekly-work", "--cooldown", "120", "--base", base, "--key", adminKey);
             assertEquals(0, set.exit(), set.err());
             assertTrue(set.out().contains("wakeConfigured: true"), set.out());
             assertTrue(set.out().contains("wakeUrlHost: 127.0.0.1"), set.out());
             assertTrue(set.out().contains("wakeChannelSlugs: weekly-work"), set.out());
+            assertTrue(set.out().contains("wakeCooldownSeconds: 120"), set.out());
             assertFalse(set.out().contains(SECRET), set.out());
             assertFalse(set.err().contains(SECRET), set.err());
 
+            final var badCooldown = cli("admin", "wake", "set", "--agent", agentId, "--url", url,
+                    "--cooldown", "9999", "--base", base, "--key", adminKey);
+            assertEquals(2, badCooldown.exit(), badCooldown.out());
+
             final var show = cli("admin", "wake", "show", "--agent", agentId, "--base", base, "--key", adminKey);
             assertEquals(0, show.exit(), show.err());
+            assertTrue(show.out().contains("wakeCooldownSeconds: 120"), show.out());
             assertFalse(show.out().contains(SECRET));
             assertFalse(show.err().contains(SECRET));
 

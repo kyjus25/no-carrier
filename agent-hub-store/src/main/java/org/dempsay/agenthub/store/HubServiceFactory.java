@@ -10,6 +10,7 @@ import org.dempsay.agenthub.api.model.AgentDtoStore;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.api.model.HubSettingsDtoStore;
 import org.dempsay.agenthub.api.model.MessageDtoStore;
+import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
 import org.dempsay.agenthub.core.service.AgentRegistryService;
 import org.dempsay.agenthub.core.service.AuthorizationService;
@@ -18,6 +19,7 @@ import org.dempsay.agenthub.core.service.BootstrapCredentialService;
 import org.dempsay.agenthub.core.service.ChannelService;
 import org.dempsay.agenthub.core.service.CredentialServiceImpl;
 import org.dempsay.agenthub.core.service.MessageService;
+import org.dempsay.agenthub.core.service.ReadCursorService;
 import org.dempsay.agenthub.core.service.WakeSettingsService;
 import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.store.fs.FsAgentCredentialDtoStore;
@@ -25,12 +27,14 @@ import org.dempsay.agenthub.store.fs.FsAgentDtoStore;
 import org.dempsay.agenthub.store.fs.FsChannelDtoStore;
 import org.dempsay.agenthub.store.fs.FsHubSettingsDtoStore;
 import org.dempsay.agenthub.store.fs.FsMessageDtoStore;
+import org.dempsay.agenthub.store.fs.FsReadCursorDtoStore;
 import org.dempsay.agenthub.store.hash.Pbkdf2CredentialHasher;
 import org.dempsay.agenthub.store.memory.MemoryAgentCredentialDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryAgentDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryMessageDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryReadCursorDtoStore;
 
 /**
  * Builds the service graph, choosing memory or filesystem stores.
@@ -69,10 +73,15 @@ public final class HubServiceFactory {
                 : new MemoryAgentCredentialDtoStore();
         final ChannelDtoStore channelStore = persistent ? new FsChannelDtoStore(dataDir) : new MemoryChannelDtoStore();
         final MessageDtoStore messageStore = persistent ? new FsMessageDtoStore(dataDir) : new MemoryMessageDtoStore();
+        final ReadCursorDtoStore readCursorStore = persistent
+                ? new FsReadCursorDtoStore(dataDir)
+                : new MemoryReadCursorDtoStore();
 
         final CredentialHashPort hasher = new Pbkdf2CredentialHasher(pbkdf2Iterations);
         final var agents = new AgentRegistryService(agentStore);
         final var credentials = new CredentialServiceImpl(credentialStore, hasher);
+        final var channels = new ChannelService(channelStore);
+        final var authorization = new AuthorizationService();
         final HubSettingsDtoStore settingsStore = persistent
                 ? new FsHubSettingsDtoStore(dataDir)
                 : new MemoryHubSettingsDtoStore();
@@ -80,13 +89,14 @@ public final class HubServiceFactory {
         return new HubServiceGraph(
                 agents,
                 credentials,
-                new ChannelService(channelStore),
+                channels,
                 new MessageService(messageStore, notifications),
                 new BearerAuthService(credentialStore, agentStore, hasher),
-                new AuthorizationService(),
+                authorization,
                 notifications,
                 new BootstrapCredentialService(agents, credentials),
-                new WakeSettingsService(agents, settingsStore));
+                new WakeSettingsService(agents, settingsStore),
+                new ReadCursorService(readCursorStore, messageStore, channels, authorization));
     }
 
     private static void createDirectories(final Path dataDir) {

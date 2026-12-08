@@ -282,6 +282,44 @@ class AgentHubMcpToolsTest {
         assertEquals(viaRaw.getAsJsonObject().get("id"), viaTool.getAsJsonObject().get("id"));
     }
 
+    @Test
+    void readsOnlyNewerMessagesWithAfterAndRoundTripsUnreadAndMarkRead() throws Exception {
+        createChannel("general");
+        createChannel("heed");
+        final var alice = createAgent("alice", "automated");
+        final var first = client(adminKey).postMessage("general", "first", null).getAsJsonObject();
+        final var second = client(adminKey).postMessage("general", "second", null).getAsJsonObject();
+        client(adminKey).postMessage("heed", "in heed", null);
+
+        final var afterCursor = client(alice.key()).readMessages("general", null,
+                first.get("cursor").getAsString(), 50).getAsJsonArray();
+        assertEquals(1, afterCursor.size());
+        assertEquals("second", afterCursor.get(0).getAsJsonObject().get("body").getAsString());
+
+        final var afterId = client(alice.key()).readMessages("general", null,
+                first.get("id").getAsString(), 50).getAsJsonArray();
+        assertEquals(1, afterId.size());
+        assertEquals(second.get("id").getAsString(), afterId.get(0).getAsJsonObject().get("id").getAsString());
+
+        final var unreadBefore = client(alice.key()).unread(null, 50).getAsJsonObject();
+        assertEquals(3, unreadBefore.get("totalUnread").getAsInt());
+
+        final var marked = client(alice.key()).markRead("general", first.get("id").getAsString(), null)
+                .getAsJsonObject();
+        assertEquals(1, marked.getAsJsonArray("marked").size());
+
+        final var unreadAfter = client(alice.key()).unread(null, 50).getAsJsonObject();
+        assertEquals(2, unreadAfter.get("totalUnread").getAsInt());
+
+        client(alice.key()).markRead(null, null, Boolean.TRUE);
+        assertEquals(0, client(alice.key()).unread(null, 50).getAsJsonObject().get("totalUnread").getAsInt());
+
+        final var withCooldown = client(adminKey).setAgentWake(
+                alice.id(), "http://127.0.0.1:9/wake", null, null, "heed", Integer.valueOf(180), null)
+                .getAsJsonObject();
+        assertEquals(180, withCooldown.get("wakeCooldownSeconds").getAsInt());
+    }
+
     private BoardClient client(final String key) {
         return new BoardClient(baseUrl, key);
     }

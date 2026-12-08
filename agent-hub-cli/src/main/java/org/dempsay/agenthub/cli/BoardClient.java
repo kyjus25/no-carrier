@@ -110,6 +110,25 @@ final class BoardClient {
      */
     ExceptionalResponse<HttpJson> setWake(final String adminKey, final String agentId, final String wakeUrl,
             final String wakeKey, final String headerName, final String channelSlugs) {
+        return setWake(adminKey, agentId, wakeUrl, wakeKey, headerName, channelSlugs, null);
+    }
+
+    /**
+     * Stores a wake URL and optional per-agent cooldown override. Null fields are omitted
+     * so the board keeps stored values.
+     *
+     * @param adminKey administrator key
+     * @param agentId agent id
+     * @param wakeUrl http or https URL
+     * @param wakeKey secret, or null to leave the stored secret
+     * @param headerName header name, or null to leave the stored name
+     * @param channelSlugs extra slugs, or null to leave them
+     * @param cooldownSeconds per-agent debounce override in seconds, or null to leave it
+     * @return the answer, or a failure when the board cannot be reached
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setWake(final String adminKey, final String agentId, final String wakeUrl,
+            final String wakeKey, final String headerName, final String channelSlugs, final Integer cooldownSeconds) {
         final var payload = new JsonObject();
         payload.addProperty("wakeUrl", wakeUrl);
         if (wakeKey != null) {
@@ -120,6 +139,9 @@ final class BoardClient {
         }
         if (channelSlugs != null) {
             payload.addProperty("wakeChannelSlugs", channelSlugs);
+        }
+        if (cooldownSeconds != null) {
+            payload.addProperty("wakeCooldownSeconds", cooldownSeconds);
         }
         return exchange("PUT", "/api/v1/agents/" + agentId + "/wake", adminKey, payload.toString());
     }
@@ -214,8 +236,11 @@ final class BoardClient {
      * @param configured whether a URL is stored
      * @param host host of that URL, or null
      * @param headerName header that carries the secret
+     * @param channelSlugs extra channel slugs, or null
+     * @param cooldownSeconds per-agent cooldown override in seconds, or null
      */
-    record WakeView(boolean configured, String host, String headerName, String channelSlugs) {
+    record WakeView(boolean configured, String host, String headerName, String channelSlugs,
+            Integer cooldownSeconds) {
     }
 
     /**
@@ -266,7 +291,10 @@ final class BoardClient {
         final var slugs = body.has("wakeChannelSlugs") && !body.get("wakeChannelSlugs").isJsonNull()
                 ? body.get("wakeChannelSlugs").getAsString()
                 : null;
-        return new WakeView(configured, host, header, slugs);
+        final var cooldown = body.has("wakeCooldownSeconds") && !body.get("wakeCooldownSeconds").isJsonNull()
+                ? Integer.valueOf(body.get("wakeCooldownSeconds").getAsInt())
+                : null;
+        return new WakeView(configured, host, header, slugs, cooldown);
     }
 
     static String describe(final HttpJson http) {

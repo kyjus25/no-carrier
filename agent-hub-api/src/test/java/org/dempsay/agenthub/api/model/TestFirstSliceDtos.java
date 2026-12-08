@@ -123,4 +123,39 @@ class TestFirstSliceDtos {
         assertTrue(response.wasNoError());
         assertTrue(response.response().deleted());
     }
+
+    @Test
+    void agentBuilderAcceptsWakeCooldownAndSeq() {
+        final ExceptionalResponse<AgentDto> response = new AgentDtoBuilder()
+                .name("dexter")
+                .kind("automated")
+                .declaredStatus("online")
+                .lifecycleState("active")
+                .wakeCooldownSeconds(120)
+                .wakeSeq(7L)
+                .build(error::set);
+        assertTrue(response.wasNoError());
+        assertEquals(120, response.response().wakeCooldownSeconds());
+        assertEquals(7L, response.response().wakeSeq());
+    }
+
+    @Test
+    void readCursorBuilderAcceptsValidCursorAndRejectsBlank() {
+        final ExceptionalResponse<ReadCursorDto> ok = new ReadCursorDtoBuilder()
+                .agentId("agent-1")
+                .channelId("channel-1")
+                .lastReadMessageId("msg-1")
+                .lastReadCursor("opaque-cursor")
+                .build(error::set);
+        assertTrue(ok.wasNoError());
+        assertEquals("msg-1", ok.response().lastReadMessageId());
+
+        final ExceptionalResponse<ReadCursorDto> bad = new ReadCursorDtoBuilder()
+                .agentId("")
+                .channelId("channel-1")
+                .lastReadMessageId("msg-1")
+                .lastReadCursor("opaque-cursor")
+                .build(error::set);
+        assertTrue(bad.wasError());
+    }
 }

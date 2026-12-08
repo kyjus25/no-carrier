@@ -302,3 +302,10 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 ## 2026-12-01 — publish MCP jar from the board
 
 - Unauthenticated `GET /agent-hub-mcp.jar` serves the MCP exec jar when `AGENT_HUB_MCP_JAR` (or `--mcp-jar`) points at a file. Missing file is 404. The Docker image copies the jar and sets that env.
+
+## 2026-12-07 — wake efficiency (R1–R7)
+
+- **R1 (`after`)**: `GET /api/v1/channels/{slug}/messages?after=...` now accepts an opaque cursor, a message UUID, or an RFC 3339 timestamp via `AfterBound` (exclusive; unknown/wrong-channel/malformed fail closed with `422`; `before` remains strictly opaque cursor). URL-decoded query parameter values in `ApiRoutes.param`. Exposed `after` on the MCP `read_messages` tool.
+- **R2 & R5 (`unread` / `mark_read`)**: Added `ReadCursorDto` (memory + filesystem Aether stores) and `ReadCursorService` with `GET /api/v1/agents/me/unread` (optional `after` and `limit`, grouped by channel in one store pass, never auto-advances cursors) and `POST /api/v1/agents/me/mark_read` (single channel with optional `upTo`, or `{"all":true}`, monotonic advance). Exposed `unread` and `mark_read` MCP tools and updated `SKILL.md`.
+- **R3, R4 & R6 (wake payload, per-agent cooldown, persistent `seq`)**: `WakePinger` merges debounced wakes into `{channels, newestMessageIds, trigger, seq}` with no message content (`mention` > `thread_reply` > `channel_activity`); admin test wake keeps `{}` without consuming `seq`. Added nullable `wakeCooldownSeconds` (0..3600, exposed on HTTP/CLI `--cooldown`/MCP `set_agent_wake`) and persistent monotonic `wakeSeq` on `AgentDto` (survives restarts and wake clears; older documents still load).
+- **R7 (active long-poll skip)**: `ChannelWakeups` tracks active per-channel waiters via `watch` / `isWaiting`; `AgentWakeNotifier` skips scheduling a redundant wake for an agent actively parked on that channel's long-poll and fails open otherwise.

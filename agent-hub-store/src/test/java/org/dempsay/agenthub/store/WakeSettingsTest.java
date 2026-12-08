@@ -16,9 +16,10 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParser;
 
 import org.dempsay.agenthub.api.model.AgentDto;
-import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 import org.dempsay.agenthub.core.HubDefaults;
 import org.dempsay.agenthub.core.WakeRules;
+import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
+import org.dempsay.agenthub.core.port.WakeTrigger;
 import org.dempsay.agenthub.core.service.AgentRegistryService;
 import org.dempsay.agenthub.core.service.WakeRelevance;
 import org.dempsay.agenthub.core.service.WakeRelevance.Candidate;
@@ -26,6 +27,7 @@ import org.dempsay.agenthub.core.service.WakeSettingsService;
 import org.dempsay.agenthub.store.fs.FsAgentDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryAgentDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -159,7 +161,66 @@ class WakeSettingsTest {
         assertNull(agents.get(UUID.fromString(id)).response().resource().wakeKey());
     }
 
+    @Test
+    void selectMatchesClassifiesMentionThreadReplyAndChannelActivityWithPriority() {
+        final var peyton = "11111111-1111-1111-1111-111111111111";
+        final var nanobot = "22222222-2222-2222-2222-222222222222";
+        final var agents = List.of(
+                new Candidate(peyton, "Peyton", true, null),
+                new Candidate(nanobot, "nanobot", true, "weekly-work"));
+
+        assertEquals(Set.of("peyton", "nanobot"),
+                WakeRules.extractMentions("Hey @Peyton and @nanobot! Email shawn@dempsay.org ignored."));
+
+        final var mentionInGeneral = WakeRelevance.selectMatches(
+                false, nanobot, "general", false, Set.of(), Set.of("peyton"), agents);
+        assertEquals(List.of(new WakeRelevance.Match(peyton, WakeTrigger.MENTION)), mentionInGeneral);
+
+        final var threadInHome = WakeRelevance.selectMatches(
+                false, nanobot, "peyton", true, Set.of(peyton), Set.of(), agents);
+        assertEquals(List.of(new WakeRelevance.Match(peyton, WakeTrigger.THREAD_REPLY)), threadInHome);
+
+        final var mentionBeatsThread = WakeRelevance.selectMatches(
+                false, nanobot, "peyton", true, Set.of(peyton), Set.of("peyton"), agents);
+        assertEquals(List.of(new WakeRelevance.Match(peyton, WakeTrigger.MENTION)), mentionBeatsThread);
+
+        final var activity = WakeRelevance.selectMatches(
+                false, peyton, "weekly-work", false, Set.of(), Set.of(), agents);
+        assertEquals(List.of(new WakeRelevance.Match(nanobot, WakeTrigger.CHANNEL_ACTIVITY)), activity);
+    }
+
+    @Test
+    void perAgentCooldownAndPersistentSeqSurviveRestartAndClear(@TempDir final Path root) {
+        final var agents = new AgentRegistryService(new FsAgentDtoStore(root));
+        final var settings = new WakeSettingsService(agents, new MemoryHubSettingsDtoStore());
+        final var id = UUID.fromString(agents.create(agent("dexter")).response().metadata().id());
+
+        assertEquals(HubDefaults.DEFAULT_WAKE_DELAY_SECONDS, settings.effectiveDelaySeconds(id));
+        assertTrue(settings.replace(id, new WakeSettingsUpdate(
+                "http://127.0.0.1:9/wake", SECRET, null, null, 120, false)).wasNoError());
+        assertEquals(120, settings.effectiveDelaySeconds(id));
+        assertEquals(120, settings.view(id).response().wakeCooldownSeconds());
+
+        assertTrue(settings.replace(id, new WakeSettingsUpdate(
+                "http://127.0.0.1:9/wake", null, null, null, 3601, false)).wasError());
+        assertTrue(settings.replace(id, new WakeSettingsUpdate(
+                "http://127.0.0.1:9/wake", null, null, null, -1, false)).wasError());
+
+        assertEquals(1L, settings.nextSeq(id).response());
+        assertEquals(2L, settings.nextSeq(id).response());
+
+        assertTrue(settings.clear(id).wasNoError());
+        assertNull(settings.view(id).response().wakeCooldownSeconds());
+        assertEquals(HubDefaults.DEFAULT_WAKE_DELAY_SECONDS, settings.effectiveDelaySeconds(id));
+
+        final var reloadedAgents = new AgentRegistryService(new FsAgentDtoStore(root));
+        final var reloadedSettings = new WakeSettingsService(reloadedAgents, new MemoryHubSettingsDtoStore());
+        assertEquals(3L, reloadedSettings.nextSeq(id).response(),
+                "wakeSeq must survive restart and clear without resetting");
+    }
+
     private static AgentDto agent(final String name) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active", null, null, null, null);
+        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
+                null, null, null, null, null, null);
     }
 }

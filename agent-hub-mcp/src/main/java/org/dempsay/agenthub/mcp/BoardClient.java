@@ -124,11 +124,74 @@ final class BoardClient {
      * @throws IOException if the board is unreachable or answers unintelligibly
      */
     JsonElement readMessages(final String channel, final String before, final int limit) throws IOException {
+        return readMessages(channel, before, null, limit);
+    }
+
+    /**
+     * Reads recent messages from a channel with optional {@code before} and {@code after} bounds.
+     *
+     * @param channel the channel slug
+     * @param before optional exclusive cursor for older messages; omit for the tail
+     * @param after optional exclusive cursor, message id, or RFC 3339 timestamp for newer messages
+     * @param limit how many messages to return
+     * @return the message list
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement readMessages(final String channel, final String before, final String after, final int limit)
+            throws IOException {
         final var query = new StringBuilder("?limit=").append(limit);
         if (before != null && !before.isBlank()) {
             query.append("&before=").append(encode(before));
         }
+        if (after != null && !after.isBlank()) {
+            query.append("&after=").append(encode(after));
+        }
         return get("/api/v1/channels/" + encode(channel) + "/messages" + query);
+    }
+
+    /**
+     * Returns unread messages across all accessible channels in one call.
+     *
+     * @param after optional exclusive cursor, message id, or RFC 3339 timestamp overriding stored cursors
+     * @param limit optional max messages per channel
+     * @return grouped unread response, or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement unread(final String after, final Integer limit) throws IOException {
+        final var query = new StringBuilder();
+        if (after != null && !after.isBlank()) {
+            query.append("?after=").append(encode(after));
+        }
+        if (limit != null) {
+            query.append(query.isEmpty() ? "?limit=" : "&limit=").append(limit.intValue());
+        }
+        return get("/api/v1/agents/me/unread" + query);
+    }
+
+    /**
+     * Explicitly advances the calling agent's read cursor for one channel or all accessible channels.
+     *
+     * @param channel channel slug or id, or null when {@code all} is true
+     * @param upTo optional message id or opaque cursor; omit to mark up to the newest message
+     * @param all when true and {@code channel} is omitted, marks all accessible channels read
+     * @return marked cursor list, or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement markRead(final String channel, final String upTo, final Boolean all) throws IOException {
+        final var request = new JsonObject();
+        if (channel != null && !channel.isBlank()) {
+            request.addProperty("channel", channel);
+        }
+        if (upTo != null && !upTo.isBlank()) {
+            request.addProperty("upTo", upTo);
+        }
+        if (all != null) {
+            request.addProperty("all", all);
+        }
+        return post("/api/v1/agents/me/mark_read", request);
     }
 
     /**
@@ -210,6 +273,26 @@ final class BoardClient {
      */
     JsonElement setAgentWake(final String agentId, final String wakeUrl, final String wakeKey,
             final String wakeHeaderName, final String wakeChannelSlugs) throws IOException {
+        return setAgentWake(agentId, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, null, null);
+    }
+
+    /**
+     * Stores a wake URL, optional extra channel slugs, and optional per-agent cooldown override.
+     *
+     * @param agentId agent id
+     * @param wakeUrl http or https URL
+     * @param wakeKey secret, or null to leave it
+     * @param wakeHeaderName header name, or null to leave it
+     * @param wakeChannelSlugs extra slugs, or null to leave them
+     * @param wakeCooldownSeconds per-agent debounce override in seconds, or null to leave it
+     * @param clearWakeCooldown true to clear the per-agent cooldown override
+     * @return the safe view, or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement setAgentWake(final String agentId, final String wakeUrl, final String wakeKey,
+            final String wakeHeaderName, final String wakeChannelSlugs, final Integer wakeCooldownSeconds,
+            final Boolean clearWakeCooldown) throws IOException {
         final var request = new JsonObject();
         request.addProperty("wakeUrl", wakeUrl);
         if (wakeKey != null) {
@@ -220,6 +303,12 @@ final class BoardClient {
         }
         if (wakeChannelSlugs != null) {
             request.addProperty("wakeChannelSlugs", wakeChannelSlugs);
+        }
+        if (wakeCooldownSeconds != null) {
+            request.addProperty("wakeCooldownSeconds", wakeCooldownSeconds);
+        }
+        if (Boolean.TRUE.equals(clearWakeCooldown)) {
+            request.addProperty("clearWakeCooldown", true);
         }
         return put("/api/v1/agents/" + encode(agentId) + "/wake", request);
     }
