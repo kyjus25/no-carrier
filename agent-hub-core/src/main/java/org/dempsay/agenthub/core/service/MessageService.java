@@ -56,25 +56,37 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> create(final MessageDto dto) {
+        final var created = access.exclusive(() -> createLocked(dto));
+        notifyIfConversation(created);
+        return created;
+    }
+
+    /**
+     * Stores a message and updates the visibility index. The caller holds {@link IndexedMessageAccess#exclusive}.
+     *
+     * <p>The ready marker is cleared and restored inside that same hold, so a concurrent read
+     * cannot observe a missing marker and rebuild the index. Wake notification happens after the
+     * lock is released.
+     *
+     * @param dto message to store
+     * @return the stored message, or failure
+     */
+    private ExceptionalResponse<AetherPersisted<MessageDto>> createLocked(final MessageDto dto) {
         if (access.beginWrite().wasError()) {
             return ExceptionalResponse.failure();
         }
         final var response = access.store().create(e -> { }, AetherPrincipal.system(), dto);
-        if (response.wasError()) {
+        if (response.wasError() || access.observeWrite(response.response()).wasError()) {
             return ExceptionalResponse.failure();
-        }
-        if (access.observeWrite(response.response()).wasError()) {
-            return ExceptionalResponse.failure();
-        }
-        if (!response.response().resource().isSummary()) {
-            notifyPosted(response.response());
         }
         return ExceptionalResponse.success(response.response());
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> reply(final MessageDto dto) {
-        return access.exclusive(() -> replyLocked(dto));
+        final var created = access.exclusive(() -> replyLocked(dto));
+        notifyIfConversation(created);
+        return created;
     }
 
     private ExceptionalResponse<AetherPersisted<MessageDto>> replyLocked(final MessageDto dto) {
@@ -111,11 +123,19 @@ public class MessageService implements MessagePort {
         final var replyDto = MessageDto.reply(dto.channelId(), threadId, dto.parentMessageId(), dto.authorAgentId(),
                 dto.body(), dto.format());
 
-        return create(replyDto);
+        return createLocked(replyDto);
+    }
+
+    private void notifyIfConversation(final ExceptionalResponse<AetherPersisted<MessageDto>> created) {
+        if (created.wasNoError() && !created.response().resource().isSummary()) {
+            notifyPosted(created.response());
+        }
     }
 
     /**
      * Tells listeners about a stored message. Listeners must not throw; the message is already stored.
+     *
+     * <p>Called only after the visibility lock is released. A wake looks up agents and may page messages.
      */
     private void notifyPosted(final AetherPersisted<MessageDto> persisted) {
         final var message = persisted.resource();
