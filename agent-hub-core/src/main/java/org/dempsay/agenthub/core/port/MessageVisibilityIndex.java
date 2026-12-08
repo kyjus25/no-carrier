@@ -58,6 +58,31 @@ public interface MessageVisibilityIndex {
     ExceptionalResponse<Boolean> markReady();
 
     /**
+     * Drops the ready marker so a crash before the next successful write forces a rebuild.
+     *
+     * @return success, or failure when the marker cannot be removed
+     */
+    ExceptionalResponse<Boolean> markNotReady();
+
+    /**
+     * Count and distinct thread roots for one partition, from a single pass over that partition.
+     *
+     * @param channelId channel metadata id
+     * @param bucket partition
+     * @return the partition summary, or failure when the index cannot be read
+     */
+    ExceptionalResponse<Partition> partition(String channelId, Bucket bucket);
+
+    /**
+     * One pass over a visibility partition.
+     *
+     * @param count message ids in the partition
+     * @param threadRoots distinct thread root ids
+     */
+    record Partition(int count, Set<String> threadRoots) {
+    }
+
+    /**
      * Replaces the index contents. Does not by itself mark the index ready.
      *
      * @param rows every message that should be indexed

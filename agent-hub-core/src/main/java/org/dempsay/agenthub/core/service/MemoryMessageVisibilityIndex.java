@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.dempsay.agenthub.core.port.MessageVisibilityIndex;
+import org.dempsay.agenthub.core.port.MessageVisibilityIndex.Partition;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
@@ -36,6 +37,28 @@ public final class MemoryMessageVisibilityIndex implements MessageVisibilityInde
     public ExceptionalResponse<Boolean> markReady() {
         ready = true;
         return ExceptionalResponse.success(Boolean.TRUE);
+    }
+
+    @Override
+    public ExceptionalResponse<Boolean> markNotReady() {
+        ready = false;
+        return ExceptionalResponse.success(Boolean.TRUE);
+    }
+
+    @Override
+    public ExceptionalResponse<Partition> partition(final String channelId, final Bucket bucket) {
+        var count = 0;
+        final var roots = new HashSet<String>();
+        final var channel = byChannel.get(channelId);
+        if (channel != null) {
+            for (final var slot : channel.values()) {
+                if (slot.bucket == bucket) {
+                    count++;
+                    roots.add(slot.threadRootId);
+                }
+            }
+        }
+        return ExceptionalResponse.success(new Partition(count, Set.copyOf(roots)));
     }
 
     @Override

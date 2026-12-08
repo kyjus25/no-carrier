@@ -30,6 +30,10 @@ final class CapabilitiesAdminCommand {
             usage(true);
             return 2;
         }
+        if (args.length > 2 && isHelp(args[2])) {
+            usage(false);
+            return 0;
+        }
         final var agent = option(args, "--agent");
         final var key = AgentHubCli.resolveAdminKey(option(args, "--key"));
         if (Objects.isNull(agent) || agent.isBlank()) {

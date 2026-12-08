@@ -2,7 +2,9 @@ package org.dempsay.agenthub.core.service;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.dempsay.aether.api.access.AetherPrincipal;
 import org.dempsay.aether.api.store.AetherPersisted;
@@ -28,6 +30,7 @@ public final class IndexedMessageAccess {
     private final MessageDtoStore store;
     private final MessageVisibilityIndex index;
     private final Object lock = new Object();
+    private boolean built;
 
     /**
      * Creates the access helper.
@@ -47,7 +50,39 @@ public final class IndexedMessageAccess {
      */
     public ExceptionalResponse<Boolean> reconcileIfNeeded() {
         synchronized (lock) {
-            return ensureReady();
+            final var ready = ensureReady();
+            if (ready.wasNoError()) {
+                built = true;
+            }
+            return ready;
+        }
+    }
+
+    /**
+     * Runs {@code work} while holding the index lock, so archive and reply cannot interleave.
+     *
+     * @param <T> result type
+     * @param work critical section; it may call back into this access
+     * @return the work's result
+     */
+    public <T> T exclusive(final Supplier<T> work) {
+        synchronized (lock) {
+            return work.get();
+        }
+    }
+
+    /**
+     * Drops the ready marker before a store write so a crash before the index is updated
+     * rebuilds from the message documents on the next start.
+     *
+     * @return success, or failure when the marker cannot be cleared
+     */
+    public ExceptionalResponse<Boolean> beginWrite() {
+        synchronized (lock) {
+            if (!built) {
+                return ExceptionalResponse.success(Boolean.TRUE);
+            }
+            return index.markNotReady();
         }
     }
 
@@ -59,13 +94,24 @@ public final class IndexedMessageAccess {
      */
     public ExceptionalResponse<Boolean> observeWrite(final AetherPersisted<MessageDto> persisted) {
         synchronized (lock) {
-            final var ready = ensureReady();
-            if (ready.wasError()) {
-                return ExceptionalResponse.failure();
+            if (!built) {
+                final var ready = ensureReady();
+                if (ready.wasError()) {
+                    return ExceptionalResponse.failure();
+                }
             }
             final var message = persisted.resource();
-            return index.put(message.channelId(), persisted.metadata().id(),
+            final var written = index.put(message.channelId(), persisted.metadata().id(),
                     message.threadRoot(persisted.metadata().id()), bucketOf(message));
+            if (written.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            final var marked = index.markReady();
+            if (marked.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            built = true;
+            return ExceptionalResponse.success(Boolean.TRUE);
         }
     }
 
@@ -88,7 +134,7 @@ public final class IndexedMessageAccess {
             if (live.wasError()) {
                 return ExceptionalResponse.failure();
             }
-            final var collected = new ArrayList<>(live.response());
+            final var collected = new LinkedHashSet<>(live.response());
             if (includeArchived) {
                 final var archived = index.messageIds(channelId, Bucket.ARCHIVED);
                 if (archived.wasError()) {
@@ -100,23 +146,25 @@ public final class IndexedMessageAccess {
         }
 
         final var messages = new ArrayList<AetherPersisted<MessageDto>>();
+        final var seen = new HashSet<String>();
         for (final var id : ids) {
             final var read = store.read(e -> { }, AetherPrincipal.system(), id);
             if (read.wasError()) {
-                synchronized (lock) {
-                    index.remove(channelId, id);
-                }
+                repairMissing(channelId, id);
                 continue;
             }
             final var message = read.response().resource();
-            final var bucket = bucketOf(message);
-            if (bucket == Bucket.SUMMARY || bucket == Bucket.ARCHIVED && !includeArchived) {
-                synchronized (lock) {
-                    index.put(message.channelId(), id, message.threadRoot(id), bucket);
+            if (skipForRead(message, includeArchived)) {
+                final var fresh = repairFromStore(channelId, id);
+                if (fresh == null || skipForRead(fresh.resource(), includeArchived) || !seen.add(fresh.metadata().id())) {
+                    continue;
                 }
+                messages.add(fresh);
                 continue;
             }
-            messages.add(read.response());
+            if (seen.add(id)) {
+                messages.add(read.response());
+            }
         }
         return ExceptionalResponse.success(messages);
     }
@@ -180,19 +228,16 @@ public final class IndexedMessageAccess {
             if (ready.wasError()) {
                 return ExceptionalResponse.failure();
             }
-            final var liveCount = index.count(channelId, Bucket.LIVE);
-            final var archivedCount = index.count(channelId, Bucket.ARCHIVED);
-            final var liveRoots = index.threadRoots(channelId, Bucket.LIVE);
-            final var archivedRoots = index.threadRoots(channelId, Bucket.ARCHIVED);
-            if (liveCount.wasError() || archivedCount.wasError() || liveRoots.wasError()
-                    || archivedRoots.wasError()) {
+            final var live = index.partition(channelId, Bucket.LIVE);
+            final var archived = index.partition(channelId, Bucket.ARCHIVED);
+            if (live.wasError() || archived.wasError()) {
                 return ExceptionalResponse.failure();
             }
             final var roots = new HashSet<String>();
-            roots.addAll(liveRoots.response());
-            roots.addAll(archivedRoots.response());
+            roots.addAll(live.response().threadRoots());
+            roots.addAll(archived.response().threadRoots());
             return ExceptionalResponse.success(new ChannelCounts(
-                    liveCount.response().intValue() + archivedCount.response().intValue(), roots.size()));
+                    live.response().count() + archived.response().count(), roots.size()));
         }
     }
 
@@ -203,6 +248,39 @@ public final class IndexedMessageAccess {
      */
     public MessageDtoStore store() {
         return store;
+    }
+
+    private void repairMissing(final String channelId, final String id) {
+        synchronized (lock) {
+            final var fresh = store.read(e -> { }, AetherPrincipal.system(), id);
+            if (fresh.wasError()) {
+                index.remove(channelId, id);
+            }
+        }
+    }
+
+    /**
+     * Re-reads the document under the index lock and moves the index entry to match it.
+     * A stale snapshot from outside the lock must not overwrite a newer live entry.
+     */
+    private AetherPersisted<MessageDto> repairFromStore(final String channelId, final String id) {
+        synchronized (lock) {
+            final var fresh = store.read(e -> { }, AetherPrincipal.system(), id);
+            if (fresh.wasError()) {
+                index.remove(channelId, id);
+                return null;
+            }
+            final var message = fresh.response().resource();
+            index.put(message.channelId(), id, message.threadRoot(id), bucketOf(message));
+            return fresh.response();
+        }
+    }
+
+    private static boolean skipForRead(final MessageDto message, final boolean includeArchived) {
+        if (message.isSummary()) {
+            return true;
+        }
+        return message.isArchived() && !includeArchived;
     }
 
     private ExceptionalResponse<Boolean> ensureReady() {

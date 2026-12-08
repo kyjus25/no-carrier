@@ -3,7 +3,6 @@ package org.dempsay.agenthub.mcp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -135,7 +134,7 @@ public final class AgentHubMcpServer {
                                 textArg(request, "name"),
                                 optionalTextArg(request, "visibility"),
                                 optionalTextArg(request, "agentInstructions"))));
-        if (grants.archiveCapable()) {
+        if (ToolSpecs.offered("archive_threads", grants.archiveCapable(), grants.auditReadable())) {
             builder = builder
                 .toolCall(tool(json, "archive_threads"), (exchange, request) -> respond(
                         () -> client.archiveThreads(textArg(request, "channel"), stringArray(request, "threadIds"),
@@ -157,7 +156,7 @@ public final class AgentHubMcpServer {
                 .toolCall(tool(json, "get_channel_summary"), (exchange, request) -> respond(
                         () -> client.getChannelSummary(textArg(request, "channel"),
                                 optionalTextArg(request, "summaryId"))));
-        if (grants.auditReadable()) {
+        if (ToolSpecs.offered("list_archive_audit", grants.archiveCapable(), grants.auditReadable())) {
             builder = builder.toolCall(tool(json, "list_archive_audit"), (exchange, request) -> respond(
                     () -> client.listArchiveAudit(textArg(request, "channel"), optionalIntArg(request, "limit"))));
         }
@@ -202,29 +201,20 @@ public final class AgentHubMcpServer {
         serve(base, key);
     }
 
-    private static Grants grants(final BoardClient client) {
+    private static CapabilityProbe.Grants grants(final BoardClient client) {
         final JsonElement probed;
         try {
             probed = client.whoAmI();
         } catch (IOException ex) {
-            LOG.warn("could not read capabilities; archive tools will be hidden: {}", ex.getMessage());
-            return new Grants(false, false);
+            LOG.warn("could not read capabilities; archive tools stay listed until the board answers: {}",
+                    ex.getMessage());
+            return CapabilityProbe.decide(null, true);
         }
-        if (!probed.isJsonObject()) {
-            return new Grants(false, false);
+        final var decision = CapabilityProbe.decide(probed, false);
+        if (decision.probeFailed()) {
+            LOG.warn("could not read capabilities; archive tools stay listed until the board answers");
         }
-        final var me = probed.getAsJsonObject();
-        final var name = me.has("name") && !me.get("name").isJsonNull() ? me.get("name").getAsString() : "";
-        final var admin = "admin".equalsIgnoreCase(name);
-        var archive = false;
-        if (me.has("capabilities") && me.get("capabilities").isJsonArray()) {
-            for (final var item : me.getAsJsonArray("capabilities")) {
-                if (item.isJsonPrimitive() && "archive".equalsIgnoreCase(item.getAsString())) {
-                    archive = true;
-                }
-            }
-        }
-        return new Grants(archive, admin || archive);
+        return decision;
     }
 
     private static JsonArray stringArray(final CallToolRequest request, final String name) {
@@ -232,18 +222,7 @@ public final class AgentHubMcpServer {
         if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
             throw new IllegalArgumentException(name + " is required");
         }
-        final var value = arguments.get(name);
-        final var array = new JsonArray();
-        if (value instanceof final List<?> list) {
-            for (final var item : list) {
-                array.add(String.valueOf(item));
-            }
-            return array;
-        }
-        throw new IllegalArgumentException(name + " must be a list of ids");
-    }
-
-    private record Grants(boolean archiveCapable, boolean auditReadable) {
+        return ToolArguments.ids(arguments.get(name), name);
     }
 
     private static Tool tool(final McpJsonMapper json, final String name) throws JsonProcessingException {

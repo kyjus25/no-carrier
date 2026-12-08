@@ -2,6 +2,7 @@ package org.dempsay.agenthub.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Clock;
@@ -143,7 +144,7 @@ class ArchiveBehaviorTest {
         final var withArchive = messages.list(channelId, 50, null, null, true).response();
         assertTrue(withArchive.stream().anyMatch(message -> message.resource().isArchived()
                 && old.metadata().id().equals(message.metadata().id())));
-        assertEquals(ArchiveService.ARCHIVED_REPLY, archive.replyRefusal(old.metadata().id()));
+        assertEquals(ArchiveService.ARCHIVED_REPLY, archive.replyRefusal(channelId, old.metadata().id()));
         assertTrue(messages.reply(MessageDto.reply(channelId, old.metadata().id(), old.metadata().id(), archivistId,
                 "nope", "plain")).wasError());
 
@@ -207,6 +208,43 @@ class ArchiveBehaviorTest {
         assertEquals("decisions", byId.value().markdown());
         assertFalse(archive.setSummary(reader, channelId, "nope", List.of(root.metadata().id()), null, 16384)
                 .succeeded());
+    }
+
+    @Test
+    void duplicateThreadIdsArchiveOnceAndBlankIdsAreRejected() {
+        final var root = messages.create(MessageDto.post(channelId, archivistId, "root", "plain")).response();
+        final var reply = messages.reply(MessageDto.reply(channelId, root.metadata().id(), root.metadata().id(),
+                archivistId, "child", "plain")).response();
+        clock.advance(Duration.ofDays(40));
+        final var batch = archive.archiveThreads(archivist, channelId,
+                List.of(root.metadata().id(), reply.metadata().id()), null, 30);
+        assertTrue(batch.succeeded(), batch.message());
+        assertEquals(List.of(root.metadata().id()), batch.value().archived());
+        assertEquals(1, archive.audit(archivist, channelId, 10).value().size());
+        assertFalse(archive.archiveThreads(archivist, channelId, List.of(""), null, 30).succeeded());
+        assertFalse(archive.setSummary(archivist, channelId, "empty", List.of(), null, 16384).succeeded());
+    }
+
+    @Test
+    void pinnedThreadsAreNotArchivedAndAnotherChannelIsNotAnOracle() {
+        final var pinned = messages.create(MessageDto.post(channelId, archivistId, "stay", "plain")).response();
+        clock.advance(Duration.ofDays(40));
+        assertTrue(archive.pinThreads(archivist, channelId, List.of(pinned.metadata().id(), pinned.metadata().id()),
+                true).succeeded());
+        final var batch = archive.archiveThreads(archivist, channelId, List.of(pinned.metadata().id()), null, 30);
+        assertTrue(batch.succeeded());
+        assertEquals(List.of(pinned.metadata().id()), batch.value().pinned());
+        assertTrue(batch.value().archived().isEmpty());
+
+        final var secret = channels.create(new ChannelDto("secret", "Secret", "private", archivistId, false, null, null,
+                null, null, null)).response().metadata().id();
+        final var hidden = messages.create(MessageDto.post(secret, archivistId, "quiet", "plain")).response();
+        clock.advance(Duration.ofDays(40));
+        archive.archiveThreads(new AuthPrincipal(UUID.fromString(archivistId), true), secret,
+                List.of(hidden.metadata().id()), null, 0);
+        assertNull(archive.replyRefusal(channelId, hidden.metadata().id()));
+        assertTrue(messages.reply(MessageDto.reply(channelId, hidden.metadata().id(), hidden.metadata().id(),
+                archivistId, "leak", "plain")).wasError());
     }
 
     @Test

@@ -85,4 +85,17 @@ public interface AuthorizationPort {
      * @since 1.0.0
      */
     boolean canConfigureWake(AuthPrincipal principal);
+
+    /**
+     * Whether {@code storedCapabilities} grants archive.
+     *
+     * <p>This is an authorization grant stored on the agent. It is not a descriptive
+     * capability claim; those claims do not authorize board operations.
+     *
+     * @param principal caller
+     * @param storedCapabilities comma-separated grants from the agent record, or null
+     * @return true when the archive grant is present
+     * @since 1.0.0
+     */
+    boolean hasArchiveGrant(AuthPrincipal principal, String storedCapabilities);
 }

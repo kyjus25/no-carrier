@@ -41,9 +41,10 @@ public final class ArchiveViews {
      * @param alreadyArchived thread ids that were already archived
      * @param notFound thread ids that are not in the channel
      * @param stillActive thread ids skipped because they had activity inside the inactivity window
+     * @param pinned thread ids skipped because the root is pinned
      */
     public record ArchiveBatch(List<String> archived, List<String> alreadyArchived, List<String> notFound,
-            List<String> stillActive) {
+            List<String> stillActive, List<String> pinned) {
     }
 
     /**

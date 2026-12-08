@@ -56,6 +56,9 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> create(final MessageDto dto) {
+        if (access.beginWrite().wasError()) {
+            return ExceptionalResponse.failure();
+        }
         final var response = access.store().create(e -> { }, AetherPrincipal.system(), dto);
         if (response.wasError()) {
             return ExceptionalResponse.failure();
@@ -71,6 +74,10 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> reply(final MessageDto dto) {
+        return access.exclusive(() -> replyLocked(dto));
+    }
+
+    private ExceptionalResponse<AetherPersisted<MessageDto>> replyLocked(final MessageDto dto) {
         if (dto.parentMessageId() == null || dto.parentMessageId().isBlank()) {
             return ExceptionalResponse.failure();
         }
@@ -81,6 +88,9 @@ public class MessageService implements MessagePort {
         }
 
         final var parentMessage = parent.response().resource();
+        if (!dto.channelId().equals(parentMessage.channelId())) {
+            return ExceptionalResponse.failure();
+        }
         if (parentMessage.isArchived() || parentMessage.isSummary()) {
             return ExceptionalResponse.failure();
         }
@@ -92,7 +102,8 @@ public class MessageService implements MessagePort {
         }
         if (!threadId.equals(parent.response().metadata().id())) {
             final var root = access.read(threadId);
-            if (root.wasNoError() && root.response().resource().isArchived()) {
+            if (root.wasError() || !dto.channelId().equals(root.response().resource().channelId())
+                    || root.response().resource().isArchived()) {
                 return ExceptionalResponse.failure();
             }
         }

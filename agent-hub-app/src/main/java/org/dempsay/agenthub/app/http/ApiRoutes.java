@@ -930,7 +930,7 @@ public final class ApiRoutes {
             return;
         }
         if (parent != null) {
-            final var refusal = services.archive().replyRefusal(parent);
+            final var refusal = services.archive().replyRefusal(channel.metadata().id(), parent);
             if (refusal != null) {
                 sendError(context, 409, "ARCHIVED_THREAD", refusal);
                 return;

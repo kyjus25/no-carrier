@@ -101,10 +101,14 @@ public interface ArchivePort {
             boolean pinned);
 
     /**
-     * Explains why a reply must be rejected.
+     * Explains why a reply in {@code channelId} must be rejected.
      *
+     * <p>A parent that belongs to another channel yields null, so the caller cannot
+     * learn whether a private-channel message is archived.
+     *
+     * @param channelId channel the reply would be stored in
      * @param parentMessageId parent message id
-     * @return refusal text, or null when the reply may be stored
+     * @return refusal text, or null when this check does not refuse the reply
      */
-    String replyRefusal(String parentMessageId);
+    String replyRefusal(String channelId, String parentMessageId);
 }

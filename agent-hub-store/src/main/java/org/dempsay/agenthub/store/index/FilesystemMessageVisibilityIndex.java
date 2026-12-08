@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 
 import org.dempsay.agenthub.core.port.MessageVisibilityIndex;
+import org.dempsay.agenthub.core.port.MessageVisibilityIndex.Partition;
 import org.dempsay.utils.exceptional.api.ExceptionalResource;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -62,6 +63,48 @@ public final class FilesystemMessageVisibilityIndex implements MessageVisibility
     }
 
     @Override
+    public ExceptionalResponse<Boolean> markNotReady() {
+        synchronized (lock) {
+            final var removed = deleteIfExists(root.resolve(READY));
+            if (removed.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            return ExceptionalResponse.success(Boolean.TRUE);
+        }
+    }
+
+    @Override
+    public ExceptionalResponse<Partition> partition(final String channelId, final Bucket bucket) {
+        synchronized (lock) {
+            final var dir = root.resolve(directoryName(bucket)).resolve(channelId);
+            if (!Files.isDirectory(dir)) {
+                return ExceptionalResponse.success(new Partition(0, Set.of()));
+            }
+            final var summarized = ExceptionalResource.<DirectoryStream<Path>, Partition>of(
+                    () -> Files.newDirectoryStream(dir),
+                    stream -> {
+                        var count = 0;
+                        final var roots = new HashSet<String>();
+                        for (final var path : stream) {
+                            if (!Files.isRegularFile(path)) {
+                                continue;
+                            }
+                            count++;
+                            final var text = Files.readString(path).trim();
+                            if (!text.isBlank()) {
+                                roots.add(text);
+                            }
+                        }
+                        return new Partition(count, Set.copyOf(roots));
+                    }).execute();
+            if (summarized.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            return ExceptionalResponse.success(summarized.response());
+        }
+    }
+
+    @Override
     public ExceptionalResponse<Boolean> replaceAll(final List<Row> rows) {
         synchronized (lock) {
             final var cleared = ExceptionalSupplier.of(() -> {
@@ -87,6 +130,10 @@ public final class FilesystemMessageVisibilityIndex implements MessageVisibility
     public ExceptionalResponse<Boolean> put(final String channelId, final String messageId,
             final String threadRootId, final Bucket bucket) {
         synchronized (lock) {
+            final var written = write(channelId, messageId, threadRootId, bucket);
+            if (written.wasError()) {
+                return ExceptionalResponse.failure();
+            }
             for (final var other : Bucket.values()) {
                 if (other != bucket) {
                     final var removed = deleteIfExists(file(channelId, messageId, other));
@@ -95,7 +142,7 @@ public final class FilesystemMessageVisibilityIndex implements MessageVisibility
                     }
                 }
             }
-            return write(channelId, messageId, threadRootId, bucket);
+            return ExceptionalResponse.success(Boolean.TRUE);
         }
     }
 

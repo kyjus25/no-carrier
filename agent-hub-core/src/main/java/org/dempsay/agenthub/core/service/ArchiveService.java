@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,7 +19,6 @@ import org.dempsay.agenthub.api.model.ArchiveAuditDto;
 import org.dempsay.agenthub.api.model.ArchiveAuditDtoStore;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
-import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.IdList;
 import org.dempsay.agenthub.core.port.AgentRegistryPort;
 import org.dempsay.agenthub.core.port.ArchivePort;
@@ -151,9 +151,18 @@ public final class ArchiveService implements ArchivePort {
         if (summaryProblem != null) {
             return Outcome.fail(VALIDATION, summaryProblem);
         }
-        if (threadIds == null || threadIds.isEmpty()) {
+        final var requestedIds = idsOrReject(threadIds);
+        if (requestedIds == null) {
             return Outcome.fail(VALIDATION, "threadIds is required");
         }
+        if (!IdList.fits(requestedIds)) {
+            return Outcome.fail(VALIDATION, "threadIds is too long");
+        }
+        return messages.exclusive(() -> archiveHoldingLock(principal, channelId, requestedIds, summaryId, inactiveDays));
+    }
+
+    private Outcome<ArchiveBatch> archiveHoldingLock(final AuthPrincipal principal, final String channelId,
+            final List<String> requestedIds, final String summaryId, final int inactiveDays) {
         final var all = messages.load(channelId, true);
         if (all.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to read messages");
@@ -163,13 +172,23 @@ public final class ArchiveService implements ArchivePort {
         final var already = new ArrayList<String>();
         final var missing = new ArrayList<String>();
         final var active = new ArrayList<String>();
-        for (final var requested : distinct(threadIds)) {
+        final var pinned = new ArrayList<String>();
+        final var seen = new HashSet<String>();
+        for (final var requested : requestedIds) {
             final var members = thread(all.response(), requested);
             if (members == null) {
                 missing.add(requested);
                 continue;
             }
-            final var rootId = rootOf(members).metadata().id();
+            final var root = rootOf(members);
+            final var rootId = root.metadata().id();
+            if (!seen.add(rootId)) {
+                continue;
+            }
+            if (root.resource().isPinned()) {
+                pinned.add(rootId);
+                continue;
+            }
             if (allArchived(members)) {
                 already.add(rootId);
                 continue;
@@ -179,6 +198,7 @@ public final class ArchiveService implements ArchivePort {
                 continue;
             }
             if (!setArchived(members, true)) {
+                recordAudit(channelId, principal, ARCHIVE, archived, blankToNull(summaryId));
                 return Outcome.fail(INTERNAL, "Failed to archive thread " + rootId);
             }
             archived.add(rootId);
@@ -187,7 +207,7 @@ public final class ArchiveService implements ArchivePort {
             return Outcome.fail(INTERNAL, "Failed to record archive audit");
         }
         return Outcome.ok(new ArchiveBatch(List.copyOf(archived), List.copyOf(already), List.copyOf(missing),
-                List.copyOf(active)));
+                List.copyOf(active), List.copyOf(pinned)));
     }
 
     @Override
@@ -197,9 +217,18 @@ public final class ArchiveService implements ArchivePort {
         if (!allowed.succeeded()) {
             return Outcome.fail(allowed.code(), allowed.message());
         }
-        if (threadIds == null || threadIds.isEmpty()) {
+        final var requestedIds = idsOrReject(threadIds);
+        if (requestedIds == null) {
             return Outcome.fail(VALIDATION, "threadIds is required");
         }
+        if (!IdList.fits(requestedIds)) {
+            return Outcome.fail(VALIDATION, "threadIds is too long");
+        }
+        return messages.exclusive(() -> unarchiveHoldingLock(principal, channelId, requestedIds));
+    }
+
+    private Outcome<UnarchiveBatch> unarchiveHoldingLock(final AuthPrincipal principal, final String channelId,
+            final List<String> requestedIds) {
         final var all = messages.load(channelId, true);
         if (all.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to read messages");
@@ -207,18 +236,23 @@ public final class ArchiveService implements ArchivePort {
         final var restored = new ArrayList<String>();
         final var already = new ArrayList<String>();
         final var missing = new ArrayList<String>();
-        for (final var requested : distinct(threadIds)) {
+        final var seen = new HashSet<String>();
+        for (final var requested : requestedIds) {
             final var members = thread(all.response(), requested);
             if (members == null) {
                 missing.add(requested);
                 continue;
             }
             final var rootId = rootOf(members).metadata().id();
+            if (!seen.add(rootId)) {
+                continue;
+            }
             if (!anyArchived(members)) {
                 already.add(rootId);
                 continue;
             }
             if (!setArchived(members, false)) {
+                recordAudit(channelId, principal, UNARCHIVE, restored, null);
                 return Outcome.fail(INTERNAL, "Failed to unarchive thread " + rootId);
             }
             restored.add(rootId);
@@ -252,6 +286,7 @@ public final class ArchiveService implements ArchivePort {
             }
         }
         rows.sort(Comparator.comparing((AetherPersisted<ArchiveAuditDto> row) -> row.metadata().createdAt())
+                .thenComparing(row -> row.metadata().id())
                 .reversed());
         final int capped = cap(limit);
         final var entries = new ArrayList<AuditEntry>();
@@ -279,16 +314,23 @@ public final class ArchiveService implements ArchivePort {
         if (markdown.length() > maxMarkdown) {
             return Outcome.fail(VALIDATION, "markdown exceeds " + maxMarkdown + " characters");
         }
-        if (threadIds == null) {
+        final var requestedIds = idsOrReject(threadIds);
+        if (requestedIds == null) {
             return Outcome.fail(VALIDATION, "threadIds is required");
         }
+        return messages.exclusive(() -> summaryHoldingLock(principal, allowed.value().resource().slug(), channelId,
+                markdown, requestedIds, supersedes));
+    }
+
+    private Outcome<ChannelSummary> summaryHoldingLock(final AuthPrincipal principal, final String slug,
+            final String channelId, final String markdown, final List<String> requestedIds, final String supersedes) {
         final var all = messages.load(channelId, true);
         if (all.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to read messages");
         }
         final var coveredThreads = new ArrayList<String>();
         final var coveredMessages = new ArrayList<AetherPersisted<MessageDto>>();
-        for (final var requested : distinct(threadIds)) {
+        for (final var requested : requestedIds) {
             final var members = thread(all.response(), requested);
             if (members == null) {
                 return Outcome.fail(VALIDATION, "Unknown thread " + requested);
@@ -324,6 +366,9 @@ public final class ArchiveService implements ArchivePort {
         final var dto = new MessageDto(channelId, null, null, principal.agentId().toString(), markdown, "markdown",
                 Boolean.FALSE, null, null, MessageDto.KIND_SYSTEM, Boolean.TRUE, Boolean.FALSE,
                 IdList.join(messageIds), IdList.join(coveredThreads), previous, Boolean.TRUE);
+        if (messages.beginWrite().wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to store summary");
+        }
         final var created = messages.store().create(e -> { }, AetherPrincipal.system(), dto);
         if (created.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to store summary");
@@ -336,7 +381,7 @@ public final class ArchiveService implements ArchivePort {
                 return Outcome.fail(INTERNAL, "Failed to unpin the previous summary");
             }
         }
-        return Outcome.ok(toSummary(allowed.value().resource().slug(), created.response(), List.of()));
+        return Outcome.ok(toSummary(slug, created.response(), List.of()));
     }
 
     @Override
@@ -386,25 +431,38 @@ public final class ArchiveService implements ArchivePort {
         if (!allowed.succeeded()) {
             return Outcome.fail(allowed.code(), allowed.message());
         }
-        if (threadIds == null || threadIds.isEmpty()) {
+        final var requestedIds = idsOrReject(threadIds);
+        if (requestedIds == null) {
             return Outcome.fail(VALIDATION, "threadIds is required");
         }
+        return messages.exclusive(() -> pinHoldingLock(channelId, requestedIds, pinned));
+    }
+
+    private Outcome<PinBatch> pinHoldingLock(final String channelId, final List<String> requestedIds,
+            final boolean pinned) {
         final var all = messages.load(channelId, true);
         if (all.wasError()) {
             return Outcome.fail(INTERNAL, "Failed to read messages");
         }
         final var changed = new ArrayList<String>();
         final var missing = new ArrayList<String>();
-        for (final var requested : distinct(threadIds)) {
+        final var seen = new HashSet<String>();
+        for (final var requested : requestedIds) {
             final var members = thread(all.response(), requested);
             if (members == null) {
                 missing.add(requested);
                 continue;
             }
             final var root = rootOf(members);
+            if (!seen.add(root.metadata().id())) {
+                continue;
+            }
             if (root.resource().isPinned() == pinned) {
                 changed.add(root.metadata().id());
                 continue;
+            }
+            if (messages.beginWrite().wasError()) {
+                return Outcome.fail(INTERNAL, "Failed to update pin");
             }
             final var updated = messages.store().update(e -> { }, AetherPrincipal.system(), root.metadata().id(),
                     root.resource().withPinned(pinned), root.metadata().version(), UpdateOptions.defaults());
@@ -416,14 +474,9 @@ public final class ArchiveService implements ArchivePort {
         return Outcome.ok(new PinBatch(List.copyOf(changed), List.copyOf(missing)));
     }
 
-    /**
-     * Explains why a reply must be rejected, or returns null when the reply may be stored.
-     *
-     * @param parentMessageId parent message id
-     * @return refusal text, or null
-     */
-    public String replyRefusal(final String parentMessageId) {
-        if (parentMessageId == null || parentMessageId.isBlank()) {
+    @Override
+    public String replyRefusal(final String channelId, final String parentMessageId) {
+        if (channelId == null || parentMessageId == null || parentMessageId.isBlank()) {
             return null;
         }
         final var parent = messages.read(parentMessageId);
@@ -431,6 +484,9 @@ public final class ArchiveService implements ArchivePort {
             return null;
         }
         final var message = parent.response().resource();
+        if (!channelId.equals(message.channelId())) {
+            return null;
+        }
         if (message.isSummary()) {
             return "Cannot reply to a channel summary.";
         }
@@ -442,7 +498,10 @@ public final class ArchiveService implements ArchivePort {
             return null;
         }
         final var root = messages.read(rootId);
-        if (root.wasNoError() && root.response().resource().isArchived()) {
+        if (root.wasError() || !channelId.equals(root.response().resource().channelId())) {
+            return null;
+        }
+        if (root.response().resource().isArchived()) {
             return ARCHIVED_REPLY;
         }
         return null;
@@ -463,7 +522,7 @@ public final class ArchiveService implements ArchivePort {
         }
         final var agent = agents.get(principal.agentId());
         if (agent.wasError()
-                || !BoardCapabilities.has(agent.response().resource().capabilities(), BoardCapabilities.ARCHIVE)) {
+                || !authorization.hasArchiveGrant(principal, agent.response().resource().capabilities())) {
             return Outcome.fail(FORBIDDEN, CAPABILITY_REQUIRED);
         }
         return Outcome.ok(Boolean.TRUE);
@@ -495,6 +554,9 @@ public final class ArchiveService implements ArchivePort {
             if (member.resource().isArchived() == archived) {
                 continue;
             }
+            if (messages.beginWrite().wasError()) {
+                return false;
+            }
             final var updated = messages.store().update(e -> { }, AetherPrincipal.system(), member.metadata().id(),
                     member.resource().withArchived(archived), member.metadata().version(), UpdateOptions.defaults());
             if (updated.wasError() || messages.observeWrite(updated.response()).wasError()) {
@@ -505,9 +567,20 @@ public final class ArchiveService implements ArchivePort {
     }
 
     private boolean unpin(final AetherPersisted<MessageDto> summary) {
+        if (messages.beginWrite().wasError()) {
+            return false;
+        }
         final var updated = messages.store().update(e -> { }, AetherPrincipal.system(), summary.metadata().id(),
                 summary.resource().withPinned(false), summary.metadata().version(), UpdateOptions.defaults());
         return updated.wasNoError() && messages.observeWrite(updated.response()).wasNoError();
+    }
+
+    private static List<String> idsOrReject(final List<String> threadIds) {
+        if (threadIds == null) {
+            return null;
+        }
+        final var ids = distinct(threadIds);
+        return ids.isEmpty() ? null : ids;
     }
 
     private boolean recordAudit(final String channelId, final AuthPrincipal principal, final String action,
