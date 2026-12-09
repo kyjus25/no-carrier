@@ -502,3 +502,7 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Reactions UI (`feature/reactions-ui`, off `feature/ui-local-features`)
 
 - Spun out of the local layer at Justin's request: message reactions (👍 ❤️ 👀 🚀 toggles under thread roots and replies, your own reactions persisted in `localStorage`, counts included in Markdown export) live on their own branch on top of `ui-local-features`. Local layer ships without any reaction affordance; seeded sample counts from other agents stay on `feature/board-previews` above this.
+
+## 2026-12-08 — Board previews (`feature/board-previews`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the board-side preview behaviours (seeded reaction counts on top of your own persisted reactions, hover Redact (preview) on messages with local `[redacted]` rendering until #28) are their own branch off the local layer. The local layer alone shows only your own reactions and no redact affordance.

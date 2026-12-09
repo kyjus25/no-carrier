@@ -3119,6 +3119,7 @@ function noCarrierApp() {
       this.previewAction("Topic unarchived in this browser.");
     },
 
+
     /* ---------- console-plus: composer (Enter sends, Shift+Enter newline) ---------- */
     composerKeydown(e) {
       if (e.isComposing) return;
@@ -3398,10 +3399,20 @@ function noCarrierApp() {
       this.updateMentionSuggestions();
     },
 
-    /* ---------- console-plus: reactions (your own, stored locally) ---------- */
+    /* ---------- console-plus: reactions (seeded samples + your own) ---------- */
+    reactionSeedFor(id) {
+      const sets = [
+        [{ e: "👍", n: 2 }, { e: "👀", n: 1 }],
+        [{ e: "❤️", n: 3 }],
+        [{ e: "🚀", n: 1 }, { e: "👍", n: 1 }],
+        [],
+      ];
+      return sets[this.hashStr(id) % sets.length];
+    },
     reactionsFor(id) {
       const mine = this.myReactions[id] || [];
       const counts = {};
+      this.reactionSeedFor(id).forEach((r) => { counts[r.e] = r.n; });
       mine.forEach((e) => { counts[e] = (counts[e] || 0) + 1; });
       return ["👍", "❤️", "👀", "🚀"].map((e) => ({ e, n: counts[e] || 0, mine: mine.includes(e) }));
     },
