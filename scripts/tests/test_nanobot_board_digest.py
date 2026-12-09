@@ -34,7 +34,7 @@ def message(message_id, created_at, body="body", author="agent"):
 
 
 class DigestTests(unittest.TestCase):
-    def test_unread_response_is_filtered_by_local_cursor(self):
+    def test_unread_response_is_not_filtered_by_local_cursor(self):
         newer = message("new", "2026-12-09T17:00:00Z")
         cursor_message = message("cursor", "2026-12-09T16:00:00Z")
         older = message("old", "2026-12-09T15:00:00Z")
@@ -44,11 +44,9 @@ class DigestTests(unittest.TestCase):
             "messages": [newer, cursor_message, older],
         }]})
 
-        result = digest.fetch_unread(board, {"channels": {
-            "engineering": {"newestMessageId": "cursor"},
-        }})
+        result = digest.fetch_unread(board)
 
-        self.assertEqual(["new"], [item["id"] for item in result["engineering"]])
+        self.assertEqual(["old", "cursor", "new"], [item["id"] for item in result["engineering"]])
         self.assertEqual("/api/v1/agents/me/unread", board.calls[0][0])
 
     def test_unread_response_is_sorted_oldest_first_for_digest(self):
@@ -61,13 +59,13 @@ class DigestTests(unittest.TestCase):
             ],
         }]})
 
-        result = digest.fetch_unread(board, {"channels": {}})
+        result = digest.fetch_unread(board)
 
         self.assertEqual(["old", "new"], [item["id"] for item in result["heed"]])
 
     def test_malformed_unread_response_fails_closed(self):
         with self.assertRaises(digest.DigestError):
-            digest.fetch_unread(FakeBoard({"channels": {}}), {"channels": {}})
+            digest.fetch_unread(FakeBoard({"channels": {}}))
 
     def test_full_unread_page_fails_closed_instead_of_dropping_messages(self):
         board = FakeBoard({"channels": [{
@@ -77,7 +75,7 @@ class DigestTests(unittest.TestCase):
         }]})
 
         with self.assertRaises(digest.DigestError):
-            digest.fetch_unread(board, {"channels": {}})
+            digest.fetch_unread(board)
 
 
 if __name__ == "__main__":
