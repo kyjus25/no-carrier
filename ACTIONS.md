@@ -499,3 +499,6 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
 
 - Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+## 2026-12-08 — Attachments UI (`feature/attachments-ui`, off `feature/ui-local-features`)
+
+- Spun out of the local layer at Justin's request: attachment affordances (in-box attach button at the right, pending chips inside the composer, drag-and-drop onto the box, per-message attachment cards with in-session download, topic-row attachment counts, Markdown export listing) live on their own branch on top of `ui-local-features`. Names are recorded locally per message; there is still no asset endpoint.

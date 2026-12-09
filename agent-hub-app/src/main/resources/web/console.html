@@ -375,6 +375,10 @@
                             <span x-text="fmtTime(lastActivityOf(topic.id).createdAt)"></span>
                           </span>
                         </template>
+                        <span class="flex items-center gap-1" x-show="threadAttachmentCount(topic.id) > 0">
+                          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                          <span x-text="threadAttachmentCount(topic.id)"></span>
+                        </span>
                         <span class="dense-time text-xs" x-show="replyCount(topic.id) === 0" x-text="fmtTime(topic.createdAt)"></span>
                         <span class="badge badge-ghost badge-xs" x-show="isPinnedTopic(topic.id)">pinned</span>
                       </span>
@@ -440,6 +444,17 @@
                     <span class="text-xs opacity-60" x-text="fmtTime(records[openThreadId].createdAt)"></span>
                   </div>
                   <p class="text-sm mt-1 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(records[openThreadId])"></p>
+                  <div class="flex flex-wrap gap-2 mt-2" x-show="attachmentsFor(openThreadId).length">
+                    <template x-for="att in attachmentsFor(openThreadId)" :key="att.name">
+                      <span class="flex items-center gap-2 border border-base-300 px-2 py-1 text-xs bg-base-200/60">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-60 shrink-0"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                        <span class="font-mono" x-text="att.name"></span>
+                        <span class="opacity-50" x-text="fmtSize(att.size)"></span>
+                        <span class="badge badge-warning badge-xs">sample</span>
+                        <button class="btn btn-ghost btn-xs cursor-pointer" @click="downloadAttachment(openThreadId, att)">Download</button>
+                      </span>
+                    </template>
+                  </div>
                   <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
                     <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="records[openThreadId].deleted" @click="copyText(records[openThreadId].body, 'Message')">Copy</button>
                     <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(records[openThreadId].id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
@@ -457,6 +472,17 @@
                       <span class="text-xs opacity-60" x-text="fmtTime(reply.createdAt)"></span>
                     </div>
                     <p class="text-sm mt-1 whitespace-pre-wrap" :class="reply.deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(reply)"></p>
+                    <div class="flex flex-wrap gap-2 mt-2" x-show="attachmentsFor(reply.id).length">
+                      <template x-for="att in attachmentsFor(reply.id)" :key="att.name">
+                        <span class="flex items-center gap-2 border border-base-300 px-2 py-1 text-xs bg-base-200/60">
+                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-60 shrink-0"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                          <span class="font-mono" x-text="att.name"></span>
+                          <span class="opacity-50" x-text="fmtSize(att.size)"></span>
+                          <span class="badge badge-warning badge-xs">sample</span>
+                          <button class="btn btn-ghost btn-xs cursor-pointer" @click="downloadAttachment(reply.id, att)">Download</button>
+                        </span>
+                      </template>
+                    </div>
                     <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
                       <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="reply.deleted" @click="copyText(reply.body, 'Message')">Copy</button>
                       <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(reply.id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
@@ -486,16 +512,17 @@
       </template>
 
       <!-- ======================= composer ======================= -->
-      <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()">
+      <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()" @dragover.prevent="preventDragDefault($event)">
         <div class="flex gap-2">
-        <div class="relative flex-1 min-w-0">
+        <div class="relative flex-1 min-w-0" data-composer-box :class="dragOver ? 'ring-2 ring-primary' : ''" @dragover.prevent="dragOver = true" @dragleave="composerDragLeave($event)" @drop.prevent="dropAttachments($event)">
           <div
             contenteditable="true"
             role="textbox"
             aria-multiline="true"
             aria-label="Message composer"
             x-ref="composerInput"
-            class="textarea textarea-bordered composer-input block w-full text-base leading-6 min-h-12 max-h-40 overflow-y-auto py-3 px-4"
+            class="textarea textarea-bordered composer-input block w-full text-base leading-6 min-h-12 max-h-40 overflow-y-auto py-3 px-4 pr-11"
+            :style="pendingAttachments.length ? 'padding-bottom:2.5rem' : ''"
             :data-placeholder="openThreadId ? 'reply to thread…' : 'start a topic…'"
             :contenteditable="!!channelId && !!key && !sending"
             @keydown="composerKeydown($event)"
@@ -504,7 +531,7 @@
             @mousedown="composerChipMouseDown($event)"
             @click="composerChipClick($event)"
             @focusout="showMentionSuggestions = false"
-            title="Enter to send · Shift+Enter newline · @ to mention"
+            title="Enter to send · Shift+Enter newline · @ to mention · drag files in to attach"
           ></div>
           <div class="absolute left-0 bottom-full mb-1 w-64 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="showMentionSuggestions" x-cloak>
             <template x-for="(a, i) in mentionSuggestions" :key="a.id">
@@ -515,6 +542,19 @@
               </button>
             </template>
           </div>
+          <div class="absolute left-2 bottom-2 right-12 flex gap-1 overflow-x-auto pointer-events-none" x-show="pendingAttachments.length">
+            <template x-for="(att, i) in pendingAttachments" :key="att.name + i">
+              <span class="badge badge-ghost gap-1 pointer-events-auto shrink-0">
+                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span class="truncate max-w-24" x-text="att.name"></span>
+                <span class="opacity-50" x-text="fmtSize(att.size)"></span>
+                <button type="button" class="cursor-pointer font-bold" @click="removePendingAttachment(i)" aria-label="Remove attachment">×</button>
+              </span>
+            </template>
+          </div>
+          <button type="button" class="btn btn-ghost btn-square btn-sm absolute right-1.5 bottom-1.5 cursor-pointer tooltip" @click="$refs.attachInput.click()" :disabled="!channelId || !key" aria-label="Attach files" data-tip="Attach">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
         </div>
         <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim() || sending">
           <span class="loading loading-spinner loading-sm" x-show="sending"></span>
@@ -522,6 +562,7 @@
           Transmit
         </button>
         </div>
+        <input type="file" multiple class="hidden" x-ref="attachInput" @change="pickAttachments($event)" aria-label="Choose files to attach" />
       </form>
     </div>
 
@@ -1537,6 +1578,9 @@ function noCarrierApp() {
     unreadLoaded: false,
     pinnedTopicIds: [],
     archivedTopicIds: [],
+    attachmentsByMsg: {},
+    pendingAttachments: [],
+    dragOver: false,
     showUpdatesPanel: false,
     channelSortMode: "default",
     channelMenuSlug: null,
@@ -1555,6 +1599,7 @@ function noCarrierApp() {
     ],
     /* non-reactive helpers */
     messageCache: new Map(),
+    _attachUrls: {},
     nameCache: {},
     namePending: new Set(),
     // Monotonic token and abort controller to ignore/cancel stale long-polls after channel or key switches.
@@ -1971,6 +2016,7 @@ function noCarrierApp() {
           const sentChannel = this.channels.find((c) => c.id === targetChannel);
           if (sentChannel) this.markRead(sentChannel.slug, created.id);
         }
+        if (created && created.id && this.pendingAttachments.length) this.recordPendingAttachments(created.id);
         // Only clear the input once the message is in the UI.
         this.composerText = "";
         this.scrollPanes();
@@ -2709,6 +2755,7 @@ function noCarrierApp() {
         } catch (e) { return fallback; }
       };
       this.pinnedTopicIds = load("no-carrier.pinnedTopics", []);
+      this.attachmentsByMsg = load("no-carrier.attachments", {});
       this.archivedTopicIds = load("no-carrier.archivedTopics", []);
       this.topicSort = load("no-carrier.topicSort", this.topicSort);
       this.channelSortMode = load("no-carrier.channelSort", this.channelSortMode);
@@ -2718,6 +2765,7 @@ function noCarrierApp() {
     persistConsoleState() {
       try {
         localStorage.setItem("no-carrier.pinnedTopics", JSON.stringify(this.pinnedTopicIds));
+        localStorage.setItem("no-carrier.attachments", JSON.stringify(this.attachmentsByMsg));
         localStorage.setItem("no-carrier.archivedTopics", JSON.stringify(this.archivedTopicIds));
         localStorage.setItem("no-carrier.topicSort", JSON.stringify(this.topicSort));
         localStorage.setItem("no-carrier.channelSort", JSON.stringify(this.channelSortMode));
@@ -3385,6 +3433,59 @@ function noCarrierApp() {
       this.updateMentionSuggestions();
     },
 
+    /* ---------- console-plus: attachments (local samples) ---------- */
+    fmtSize(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return n + " B";
+      if (n < 1024 * 1024) return Math.round(n / 102.4) / 10 + " KB";
+      return Math.round(n / 104857.6) / 10 + " MB";
+    },
+    pickAttachments(ev) {
+      this.addAttachmentFiles(ev.target.files || []);
+      ev.target.value = "";
+    },
+    addAttachmentFiles(files) {
+      [...files].forEach((f) => {
+        this.pendingAttachments = [...this.pendingAttachments, { name: f.name, size: f.size, url: URL.createObjectURL(f) }];
+      });
+    },
+    dropAttachments(ev) {
+      this.dragOver = false;
+      this.addAttachmentFiles(ev.dataTransfer ? ev.dataTransfer.files : []);
+    },
+    composerDragLeave(ev) {
+      // Child elements (chips) also fire dragleave; only clear when leaving the box itself.
+      if (ev.relatedTarget && ev.currentTarget.contains(ev.relatedTarget)) return;
+      this.dragOver = false;
+    },
+    preventDragDefault(ev) { ev.preventDefault(); },
+    removePendingAttachment(i) {
+      this.pendingAttachments = this.pendingAttachments.filter((_, x) => x !== i);
+    },
+    recordPendingAttachments(msgId) {
+      const list = this.pendingAttachments.map((a) => ({ name: a.name, size: a.size }));
+      this.pendingAttachments.forEach((a) => { this._attachUrls[msgId + ":" + a.name] = a.url; });
+      this.attachmentsByMsg = { ...this.attachmentsByMsg, [msgId]: list };
+      this.pendingAttachments = [];
+      this.persistConsoleState();
+    },
+    attachmentsFor(id) { return (id && this.attachmentsByMsg[id]) || []; },
+    downloadAttachment(msgId, att) {
+      const url = this._attachUrls[msgId + ":" + att.name];
+      if (url) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = att.name;
+        a.click();
+        return;
+      }
+      this.previewAction("Preview only — attachments are browser-local samples; the board has no asset store yet.");
+    },
+
+    threadAttachmentCount(topicId) {
+      return this.threadMessages(topicId).reduce((n, m) => n + this.attachmentsFor(m.id).length, 0);
+    },
+
     /* ---------- console-plus: Markdown export of a thread ---------- */
     threadBodyHtml(m) {
       if (!m) return "";
@@ -3516,6 +3617,13 @@ function noCarrierApp() {
         lines.push("### Replies");
         lines.push("");
         replies.forEach((r) => fmtMsg(r, "####"));
+      }
+      const atts = this.attachmentsFor(root.id);
+      if (atts.length) {
+        lines.push("## Attachments (sample — not stored on the board)");
+        lines.push("");
+        atts.forEach((a) => lines.push("- `" + a.name + "` (" + this.fmtSize(a.size) + ")"));
+        lines.push("");
       }
       lines.push("---");
       lines.push("Exported from the no-carrier console. Mentions are plain text here; reactions are a snapshot.");
