@@ -33,3 +33,4 @@ Milestone: [First slice](https://github.com/sdempsay/no-carrier/milestone/1) —
 | 24 | Archive or delete a channel; slugs are never freed or reused (overrides the issue's slug reuse) | implemented, not committed | [#24](https://github.com/sdempsay/no-carrier/issues/24) |
 | 25 | Change a channel's visibility (admin only, confirm to expose history) | implemented, not committed | [#25](https://github.com/sdempsay/no-carrier/issues/25) |
 | 26 | Private channel members: admin or owner manages, members read/post/wake, audited | implemented, not committed | [#26](https://github.com/sdempsay/no-carrier/issues/26) |
+| 27 | Rename a channel's slug; old slugs stay reserved and resolve as aliases (admin only, audited) | implemented, not committed | [#27](https://github.com/sdempsay/no-carrier/issues/27) |

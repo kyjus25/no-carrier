@@ -70,6 +70,15 @@ public interface AuditPort {
     String CHANNEL_VISIBILITY_PRIVATE = "channel.visibility.private";
 
     /**
+     * Action: a channel's slug was renamed. The old slug stays reserved and resolves to the channel. The target
+     * is {@link #CHANNEL_RENAME_TARGET}, whose id is {@code <channel id>:<old slug>:<new slug>}.
+     */
+    String CHANNEL_RENAME = "channel.rename";
+
+    /** Target type of a rename audit row; the target id is {@code <channel id>:<old slug>:<new slug>}. */
+    String CHANNEL_RENAME_TARGET = "channel.rename";
+
+    /**
      * Action prefix: an agent was added to a channel. The action name ends with the new role, as in
      * {@code channel.member.add.member}. The target is {@link #CHANNEL_MEMBER_TARGET}, whose id is
      * {@code <channel id>:<agent id>}.

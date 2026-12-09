@@ -40,7 +40,8 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * Slugs are accepted as input and resolved to ids. {@code wakeChannelSlugs} keeps the full slug
  * list as well, resolved and unresolved, on every wake write and in {@link #migrateChannelKeys()},
  * so a build that reads only slugs still works after a rollback. A slug that names no channel yet
- * is resolved to an id when the migration next runs.
+ * is resolved to an id when the migration next runs. A slug a channel was renamed away from resolves to that
+ * channel, and the stored list names the channel by its current slug.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -106,7 +107,7 @@ public final class WakeSettingsService implements WakeSettingsPort {
         if (Objects.isNull(update.wakeChannelSlugs())) {
             updated = agents.updateWakeDelivery(agentId, update.wakeUrl().trim(), newKey, storedHeader, newCooldown);
         } else {
-            final var normalized = WakeRules.normalizeSlugs(update.wakeChannelSlugs());
+            final var normalized = currentSlugs(WakeRules.normalizeSlugs(update.wakeChannelSlugs()));
             updated = agents.updateWake(agentId, update.wakeUrl().trim(), newKey, storedHeader, normalized,
                     IdList.join(resolve(normalized).ids()), newCooldown);
         }
@@ -121,7 +122,7 @@ public final class WakeSettingsService implements WakeSettingsPort {
         if (Objects.nonNull(WakeRules.slugsProblem(wakeChannelSlugs))) {
             return ExceptionalResponse.failure();
         }
-        final var normalized = WakeRules.normalizeSlugs(wakeChannelSlugs);
+        final var normalized = currentSlugs(WakeRules.normalizeSlugs(wakeChannelSlugs));
         final var updated = agents.updateWakeChannels(
                 agentId, IdList.join(resolve(normalized).ids()), normalized);
         if (updated.wasError()) {
@@ -256,6 +257,41 @@ public final class WakeSettingsService implements WakeSettingsPort {
         return ExceptionalResponse.success(new WakeMigrationReport(migrated, unresolved));
     }
 
+    @Override
+    public ExceptionalResponse<Integer> channelRenamed(final String channelId, final String oldSlug) {
+        final var listed = agents.list();
+        final var newSlug = slugOf(channelId);
+        if (listed.wasError() || Objects.isNull(newSlug)) {
+            return ExceptionalResponse.failure();
+        }
+        int rewritten = 0;
+        for (final var persisted : listed.response()) {
+            final var agent = persisted.resource();
+            final var ids = new LinkedHashSet<>(IdList.split(agent.wakeChannelIds()));
+            final var legacy = IdList.split(agent.wakeChannelSlugs());
+            final var listsOldSlug = legacy.stream().anyMatch(oldSlug::equalsIgnoreCase);
+            if (!ids.contains(channelId) && !listsOldSlug) {
+                continue;
+            }
+            ids.add(channelId);
+            final var swapped = new ArrayList<String>();
+            for (final var slug : legacy) {
+                addSlug(swapped, oldSlug.equalsIgnoreCase(slug) ? newSlug : slug);
+            }
+            final var newIds = IdList.join(new ArrayList<>(ids));
+            final var newSlugs = fullSlugs(persisted.metadata().id(), swapped, ids);
+            if (Objects.equals(newIds, agent.wakeChannelIds()) && Objects.equals(newSlugs, agent.wakeChannelSlugs())) {
+                continue;
+            }
+            final var saved = agents.updateWakeChannels(UUID.fromString(persisted.metadata().id()), newIds, newSlugs);
+            if (saved.wasError()) {
+                return ExceptionalResponse.failure();
+            }
+            rewritten++;
+        }
+        return ExceptionalResponse.success(rewritten);
+    }
+
     private String fullSlugs(final String agentId, final List<String> legacy, final Set<String> channelIds) {
         final var slugs = new ArrayList<String>();
         for (final var slug : legacy) {
@@ -274,6 +310,15 @@ public final class WakeSettingsService implements WakeSettingsPort {
             return IdList.join(legacy);
         }
         return joined;
+    }
+
+    private String currentSlugs(final String slugs) {
+        final var current = new ArrayList<String>();
+        for (final var slug : IdList.split(slugs)) {
+            final var channel = channels.getBySlugAny(slug);
+            addSlug(current, channel.wasNoError() ? channel.response().resource().slug() : slug);
+        }
+        return IdList.join(current);
     }
 
     private static void addSlug(final List<String> slugs, final String slug) {

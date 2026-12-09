@@ -406,3 +406,14 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - CLI: `admin channel members list|add|remove`. Not done: the issue's MCP `list_channel_members` (this item lists for administrators and owners only, so a member-visible tool does not fit), creator-becomes-owner on channel create, member lists in `GET /channels`.
 - Tests: `ChannelMembershipTest` (3, includes filesystem restart), `ChannelMemberApiTest` (7), one CLI case. Not committed.
 
+
+## 2026-12-09 — #27 rename a channel with reserved old slugs
+- Aliases are stored on the channel: `ChannelDto.previousSlugs` (nullable, comma-separated, oldest first; older documents omit it), with `aliases()`, `answersTo()` and `rename(newSlug, newName)`. Every existing copy method and the three hand-built copies in `ChannelService` keep it. Chosen over a separate alias resource because the rename and its alias are then one versioned write, with no new store, wiring or half-done state.
+- `ChannelPort.rename` (`Outcome`: `NOT_FOUND`, `VALIDATION`, `CONFLICT`). `getBySlug`/`getBySlugAny` also resolve an alias, which is the one place every slug path goes through, so REST, long-poll, unread, mark-read, archive, members, visibility, lifecycle, wake access, MCP and CLI all accept an old slug with no per-route change. `create` and `rename` run under one lock and refuse any slug a channel holds or held (current, alias, archived, deleted, the channel's own old slug).
+- REST (`ChannelRenameRoutes`): `POST /channels/{id-or-slug}/rename` `{slug, name?}` and `GET /channels/{id-or-slug}/aliases`, administrator only.
+- Wake: `WakeSettingsPort.channelRenamed` rewrites each agent's `wakeChannelSlugs` (old slug to new, id added when only the slug was stored). Wake matching was already keyed by id. Slugs submitted later (admin or self-service) are stored under the channel's current slug.
+- Audit: `channel.rename`, target type `channel.rename`, target id `<channel id>:<old>:<new>` (`AuditEntryDto.targetId` limit 80 -> 168); a changed name adds a `channel.update` row.
+- CLI: `agent-hub admin channel rename --channel ID_OR_SLUG --new-slug NEW [--name NAME]`. No MCP tool, no console change.
+- Existing tests: added the new trailing argument to the `ChannelDto` constructor calls; no test was skipped, disabled or deleted.
+- Tests: `ChannelRenameTest` (9, memory and filesystem restart), `ChannelRenameApiTest` (6: all routes by new/old/id, cursor and thread archive state, refusals and reservation, aliases, wake, audit, restart), one CLI case. Not committed.
+- Known behavior: an agent whose name equals the old slug loses its home-channel wake, since that rule compares the name to the current slug.

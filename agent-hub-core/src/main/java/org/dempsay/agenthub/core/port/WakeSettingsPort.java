@@ -129,4 +129,20 @@ public interface WakeSettingsPort {
      * @since 1.0.0
      */
     ExceptionalResponse<WakeMigrationReport> migrateChannelKeys();
+
+    /**
+     * Brings every agent's stored wake channel list up to date after a channel changed its slug.
+     *
+     * <p>Wake matching is keyed by channel id, so nothing here is needed for pings to keep arriving. This keeps
+     * the slug list in step: an agent that lists the channel, by id or by its old slug, gets the id added if it
+     * was missing and the old slug replaced by the channel's current slug. Agents that do not list the channel
+     * are not touched. Idempotent.
+     *
+     * @param channelId id of the renamed channel
+     * @param oldSlug the slug the channel had before
+     * @return how many agents were rewritten, or failure when the agents or the channel cannot be read or
+     *     written
+     * @since 1.0.0
+     */
+    ExceptionalResponse<Integer> channelRenamed(String channelId, String oldSlug);
 }

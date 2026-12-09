@@ -293,6 +293,26 @@ final class BoardClient {
     }
 
     /**
+     * Renames a channel's slug. The old slug stays reserved and keeps resolving to the channel.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id, slug, or old slug
+     * @param newSlug the new slug
+     * @param name optional new display name; null or blank keeps the current one
+     * @return the board's answer, which holds the channel, its previous slug, and its aliases
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> renameChannel(final String adminKey, final String channel, final String newSlug,
+            final String name) {
+        final var payload = new JsonObject();
+        payload.addProperty("slug", newSlug);
+        if (name != null && !name.isBlank()) {
+            payload.addProperty("name", name);
+        }
+        return exchange("POST", "/api/v1/channels/" + channel + "/rename", adminKey, payload.toString());
+    }
+
+    /**
      * Lists a channel's members.
      *
      * @param key administrator or channel-owner key

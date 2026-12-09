@@ -113,6 +113,7 @@ class ChannelLifecycleTest {
     }
 
     private static ChannelDto channel(final String slug, final String visibility) {
-        return new ChannelDto(slug, slug, visibility, ADMIN, false, null, null, null, null, null, null, null, null);
+        return new ChannelDto(slug, slug, visibility, ADMIN, false, null, null, null, null, null, null, null, null,
+                null);
     }
 }

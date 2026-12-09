@@ -18,7 +18,7 @@ public interface ChannelPort {
      * Create a new public channel.
      *
      * <p>Slugs are never reused: creation fails when any channel, including a deleted or archived one,
-     * has ever held {@code dto.slug()}.
+     * holds or ever held {@code dto.slug()}, which includes a slug it was renamed away from.
      *
      * @param dto channel data
      * @return created channel with metadata or failure
@@ -34,17 +34,18 @@ public interface ChannelPort {
     ExceptionalResponse<AetherPersisted<ChannelDto>> get(UUID channelId);
 
     /**
-     * Get a channel by slug.
+     * Get a channel by slug. A slug a channel was renamed away from resolves to that channel.
      *
-     * @param slug channel slug
+     * @param slug channel slug or old slug
      * @return channel with metadata or failure
      */
     ExceptionalResponse<AetherPersisted<ChannelDto>> getBySlug(String slug);
 
     /**
-     * Get a channel by slug, including a soft-deleted one. A slug belongs to its channel for good.
+     * Get a channel by slug, including a soft-deleted one. A slug belongs to its channel for good, and so does
+     * one it was renamed away from.
      *
-     * @param slug channel slug
+     * @param slug channel slug or old slug
      * @return channel with metadata or failure when no channel ever held the slug
      * @since 1.0.0
      */
@@ -134,6 +135,20 @@ public interface ChannelPort {
      * @since 1.0.0
      */
     Outcome<AetherPersisted<ChannelDto>> updateVisibility(final UUID channelId, final String visibility);
+
+    /**
+     * Rename a channel's slug, and optionally its display name, in one update. The old slug stays reserved for
+     * good and keeps resolving to the channel. The id, messages, cursors, and every other field are untouched.
+     * Archived and deleted channels can be renamed too.
+     *
+     * @param channelId channel metadata id
+     * @param newSlug the new slug
+     * @param newName the new display name, or null to keep it
+     * @return the renamed channel, {@code NOT_FOUND}, {@code VALIDATION} for a slug or name that does not fit,
+     *     or {@code CONFLICT} when the channel already has that slug or any channel holds or ever held it
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<ChannelDto>> rename(final UUID channelId, final String newSlug, final String newName);
 
     /**
      * Undo {@link #delete}. The slug was never released, so nothing can have taken it.

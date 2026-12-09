@@ -23,7 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code admin channel archive|unarchive|delete|restore|list|visibility|members} against a real board.
+ * {@code admin channel archive|unarchive|delete|restore|list|visibility|members|rename} against a real board.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  */
@@ -131,6 +131,34 @@ class ChannelLifecycleCommandTest {
         assertTrue(closed.out().contains("'vault' is now private"), closed.out());
         assertEquals(1, cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "private",
                 "--base", base, "--key", adminKey).exit(), "already private");
+    }
+
+    @Test
+    void renameChangesTheSlugKeepsTheOldOneReservedAndRefusesATakenOne() {
+        assertEquals(201, send("POST", "/api/v1/channels", "{\"slug\":\"ops\",\"name\":\"Ops\"}").statusCode());
+        assertEquals(201, send("POST", "/api/v1/channels", "{\"slug\":\"taken\",\"name\":\"Taken\"}")
+                .statusCode());
+        assertTrue(cli("admin", "channel", "--help").out().contains("rename --channel ID_OR_SLUG --new-slug NEW"));
+        assertEquals(2, cli("admin", "channel", "rename", "--new-slug", "operations", "--key", "k").exit());
+        final var noSlug = cli("admin", "channel", "rename", "--channel", "ops", "--key", "k");
+        assertEquals(2, noSlug.exit());
+        assertTrue(noSlug.err().contains("--new-slug is required"), noSlug.err());
+
+        final var renamed = cli("admin", "channel", "rename", "--channel", "ops", "--new-slug", "operations",
+                "--name", "Operations", "--base", base, "--key", adminKey);
+        assertEquals(0, renamed.exit(), renamed.err());
+        assertTrue(renamed.out().contains("Renamed channel 'ops' to 'operations'"), renamed.out());
+        assertTrue(cli("admin", "channel", "list", "--base", base, "--key", adminKey).out().contains("operations"));
+        assertEquals(200, send("GET", "/api/v1/channels/ops", "").statusCode(), "the old slug still resolves");
+
+        final var reserved = cli("admin", "channel", "rename", "--channel", "taken", "--new-slug", "ops", "--base",
+                base, "--key", adminKey);
+        assertEquals(1, reserved.exit());
+        assertTrue(reserved.err().contains("CONFLICT"), reserved.err());
+        final var missing = cli("admin", "channel", "rename", "--channel", "nope", "--new-slug", "other", "--base",
+                base, "--key", adminKey);
+        assertEquals(1, missing.exit());
+        assertTrue(missing.err().contains("NOT_FOUND"), missing.err());
     }
 
     @Test

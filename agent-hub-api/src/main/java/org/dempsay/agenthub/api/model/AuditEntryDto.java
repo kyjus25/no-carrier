@@ -16,7 +16,8 @@ import org.dempsay.aether.api.annotations.Nullable;
  * @param credentialId metadata id of the credential that authenticated the action, or null when unknown
  * @param action dotted action name such as {@code agent.create}
  * @param targetType kind of resource acted on, such as {@code agent} or {@code channel}
- * @param targetId metadata id of the resource acted on
+ * @param targetId metadata id of the resource acted on; a composite target such as a channel member or a
+ *     channel rename joins ids and slugs with colons
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -26,5 +27,5 @@ public record AuditEntryDto(
         @Nullable @MinLength(1) @MaxLength(64) String credentialId,
         @MinLength(1) @MaxLength(64) String action,
         @MinLength(1) @MaxLength(32) String targetType,
-        @MinLength(1) @MaxLength(80) String targetId) {
+        @MinLength(1) @MaxLength(168) String targetId) {
 }

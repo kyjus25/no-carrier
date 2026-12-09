@@ -8,8 +8,9 @@ import java.util.Objects;
 import com.google.gson.JsonObject;
 
 /**
- * Creates, lists, archives, deletes, restores, and changes the visibility and members of channels on a running
- * board. Archive and delete are soft and undoable, and a channel's slug is never freed.
+ * Creates, lists, archives, deletes, restores, renames, and changes the visibility and members of channels on a
+ * running board. Archive and delete are soft and undoable, and a channel's slug is never freed, nor is one it was
+ * renamed away from.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -37,7 +38,7 @@ final class ChannelAdminCommand {
             return args.length < 2 ? 2 : 0;
         }
         if (!"create".equals(args[1]) && !"list".equals(args[1]) && !"visibility".equals(args[1])
-                && !"members".equals(args[1]) && !CHANGES.contains(args[1])) {
+                && !"members".equals(args[1]) && !"rename".equals(args[1]) && !CHANGES.contains(args[1])) {
             err.println("agent-hub: unknown channel command '" + args[1] + "'");
             usage(true);
             return 2;
@@ -54,6 +55,9 @@ final class ChannelAdminCommand {
         }
         if ("members".equals(args[1])) {
             return members(args);
+        }
+        if ("rename".equals(args[1])) {
+            return rename(args);
         }
         return "list".equals(args[1]) ? list(args) : change(args);
     }
@@ -89,6 +93,38 @@ final class ChannelAdminCommand {
         if (body.has("notice")) {
             out.println(body.get("notice").getAsString());
         }
+        return 0;
+    }
+
+    private int rename(final String[] args) {
+        final var channel = option(args, "--channel");
+        if (Objects.isNull(channel) || channel.isBlank()) {
+            err.println("agent-hub: --channel is required");
+            return 2;
+        }
+        final var newSlug = option(args, "--new-slug");
+        if (Objects.isNull(newSlug) || newSlug.isBlank()) {
+            err.println("agent-hub: --new-slug is required");
+            return 2;
+        }
+        final var key = adminKey(args);
+        if (Objects.isNull(key)) {
+            return 2;
+        }
+        final var answer = new BoardClient(base(args)).renameChannel(key, channel.trim(), newSlug.trim(),
+                option(args, "--name"));
+        if (answer.wasError()) {
+            err.println("agent-hub: could not reach the board");
+            return 1;
+        }
+        if (answer.response().status() >= 400) {
+            err.println("agent-hub: " + BoardClient.describe(answer.response()));
+            return 1;
+        }
+        final var body = answer.response().body();
+        out.println("Renamed channel '" + body.get("previousSlug").getAsString() + "' to '"
+                + body.getAsJsonObject("channel").get("slug").getAsString()
+                + "'; the old slug stays reserved and still resolves to it");
         return 0;
     }
 
@@ -259,13 +295,16 @@ final class ChannelAdminCommand {
         stream.println("       agent-hub admin channel members remove --channel ID_OR_SLUG --agent ID");
         stream.println("       agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private "
                 + "[--confirm]");
+        stream.println("       agent-hub admin channel rename --channel ID_OR_SLUG --new-slug NEW [--name NAME]");
         stream.println();
         stream.println("Creates, lists, or changes a channel on a running board. Requires administrator credentials.");
         stream.println("Archive makes a channel read-only and hides it from default lists; delete freezes and hides");
         stream.println("it.");
         stream.println("Both are undoable (unarchive, restore) and a channel's slug is never freed for reuse.");
         stream.println();
-        stream.println("  --channel ID_OR_SLUG  channel to archive, unarchive, delete, restore, or change");
+        stream.println("  --channel ID_OR_SLUG  channel to archive, unarchive, delete, restore, rename, or change");
+        stream.println("  --new-slug NEW        rename: the new slug; the old one stays reserved and resolves to");
+        stream.println("                        the channel");
         stream.println("  --confirm             visibility: required to make a private channel public, because its");
         stream.println("                        existing history becomes readable by every active agent");
         stream.println("  --include-archived    list: also show archived channels");
@@ -273,7 +312,7 @@ final class ChannelAdminCommand {
         stream.println("  --role ROLE           members add: owner, moderator, or member (default member)");
         stream.println("  --include-revoked     members list: also show removed members");
         stream.println("  --slug SLUG           channel slug (required)");
-        stream.println("  --name NAME           display name (required)");
+        stream.println("  --name NAME           display name (create: required; rename: optional)");
         stream.println("  --visibility KIND     public or private (create: default public; visibility: required)");
         stream.println("  --instructions TEXT   advisory agentInstructions");
         stream.println("  --base URL            board base URL (env " + AgentHubCli.BASE_ENV + ", else agent.env)");

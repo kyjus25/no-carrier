@@ -60,7 +60,7 @@ class ChannelAccessRecheckTest {
         adminId = createAgent(BootstrapCredentialService.ADMIN_NAME);
         aliceId = createAgent("alice");
         channelId = channels.create(new ChannelDto("general", "General", "public", adminId.toString(), false, null,
-                null, null, null, null, null, null, null)).response().metadata().id();
+                null, null, null, null, null, null, null, null)).response().metadata().id();
         messages.create(MessageDto.post(channelId, adminId.toString(), "hello", "plain"));
     }
 
@@ -135,7 +135,7 @@ class ChannelAccessRecheckTest {
         final var updated = channelStore.update((final var e) -> { }, AetherPrincipal.system(), channelId, new ChannelDto(
                 body.slug(), body.name(), visibility, body.createdByAgentId(), body.deleted(), body.deletedAt(),
                 body.deletedByAgentId(), body.restoredAt(), body.restoredByAgentId(), body.agentInstructions(),
-                body.archived(), body.archivedAt(), body.archivedByAgentId()),
+                body.archived(), body.archivedAt(), body.archivedByAgentId(), body.previousSlugs()),
                 current.metadata().version(), UpdateOptions.defaults());
         assertTrue(updated.wasNoError());
     }

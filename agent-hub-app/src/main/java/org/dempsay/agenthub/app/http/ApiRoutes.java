@@ -149,6 +149,7 @@ public final class ApiRoutes {
         http.put("/api/v1/channels/{" + CHANNEL + "}", this::handleUpdateChannel);
         new ChannelLifecycleRoutes(http, services).register();
         new ChannelVisibilityRoutes(http, services, wakeups).register();
+        new ChannelRenameRoutes(http, services).register();
         new ChannelMemberRoutes(http, services, wakeups).register();
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
@@ -897,7 +898,8 @@ public final class ApiRoutes {
 
         final var agentInstructions = isBlank(request.agentInstructions()) ? null : request.agentInstructions();
         final var result = services.channels().create(new ChannelDto(request.slug(), request.name(), visibility,
-                principal.agentId().toString(), false, null, null, null, null, agentInstructions, null, null, null));
+                principal.agentId().toString(), false, null, null, null, null, agentInstructions, null, null, null,
+                null));
         if (result.wasError()) {
             sendError(context, 409, "CONFLICT", "Channel slug is already taken");
             return;

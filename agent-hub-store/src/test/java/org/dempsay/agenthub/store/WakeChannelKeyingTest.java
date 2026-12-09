@@ -248,7 +248,7 @@ class WakeChannelKeyingTest {
 
     private static ChannelDto channel(final String slug) {
         return new ChannelDto(slug, slug, "public", OTHER_AUTHOR, false, null, null, null, null, null,
-                null, null, null);
+                null, null, null, null);
     }
 
     private static AgentDto agent(final String name, final String legacySlugs) {
