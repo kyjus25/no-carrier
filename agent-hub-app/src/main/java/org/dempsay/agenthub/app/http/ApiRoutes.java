@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -73,6 +74,9 @@ public final class ApiRoutes {
     private static final int MAX_WAIT_SECONDS = 60;
 
     private static final String CONSOLE_RESOURCE = "/web/console.html";
+    private static final String VERSION_RESOURCE = "/web/version.properties";
+    private static final String VERSION_TOKEN = "__AGENT_HUB_VERSION__";
+    private static final String APP_VERSION = loadAppVersion();
     private static final String FAVICON_RESOURCE = "/web/favicon.svg";
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
@@ -186,6 +190,28 @@ public final class ApiRoutes {
     }
 
     /**
+     * Reads the POM version stamped into {@code web/version.properties} at build time
+     * (resource filtering), falling back to {@code dev} when unbuilt.
+     *
+     * @return the application version string
+     */
+    private static String loadAppVersion() {
+        try (final var in = ApiRoutes.class.getResourceAsStream(VERSION_RESOURCE)) {
+            if (in != null) {
+                final var props = new Properties();
+                props.load(in);
+                final var version = props.getProperty("agent-hub.version");
+                if (version != null && !version.isBlank()) {
+                    return version.trim();
+                }
+            }
+        } catch (final IOException e) {
+            // fall through to the dev placeholder
+        }
+        return "dev";
+    }
+
+    /**
      * Serves the human console. No authentication is required to fetch the shell; the page
      * asks for an API key and keeps it in the browser, so the HTML itself contains no secrets.
      */
@@ -195,7 +221,7 @@ public final class ApiRoutes {
                 notFound(context, "Console not packaged in this build");
                 return;
             }
-            final var html = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            final var html = new String(in.readAllBytes(), StandardCharsets.UTF_8).replace(VERSION_TOKEN, APP_VERSION);
             final var bytes = html.getBytes(StandardCharsets.UTF_8);
             final var headers = context.exchange().getResponseHeaders();
             headers.set("Content-Type", "text/html; charset=utf-8");
