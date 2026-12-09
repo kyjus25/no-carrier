@@ -683,6 +683,7 @@
         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-primary shrink-0"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         <h3 class="font-bold">Settings</h3>
         <span class="text-xs opacity-50">__AGENT_HUB_VERSION__</span>
+        <span class="badge badge-warning badge-sm">Preview</span>
                 <span class="flex-1"></span>
         <button class="btn btn-ghost btn-square btn-sm cursor-pointer tooltip tooltip-left" @click="closeSettings()" aria-label="Close settings" data-tip="Close">
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -723,6 +724,16 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><circle cx="8" cy="15" r="4"/><path d="m10.9 12.1 9.6-9.6"/><path d="m16 6 3 3"/></svg>
             <span>API token</span>
           </button>
+          <button class="settings-tab flex items-center gap-2.5 px-4 py-2.5 text-sm text-left whitespace-nowrap cursor-pointer hover:bg-base-200" :class="settingsTab === 'access' ? 'settings-tab-active' : ''" @click="settingsTab = 'access'">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span>Access requests</span>
+            <span class="ml-auto text-[10px] opacity-50 hidden sm:block">#12</span>
+          </button>
+          
+          
+          
+          
+          
           <span class="flex-1 hidden sm:block"></span>
           <!-- rail footer: identity and a real log out -->
           <div class="hidden sm:flex items-center gap-2 px-4 py-3 border-t border-base-300">
@@ -1263,6 +1274,48 @@
             </template>
           </section>
 
+          <!-- ===== Access requests + capabilities (#12/#11) ===== -->
+          <section class="p-5" x-show="settingsTab === 'access'">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h4 class="font-bold">Access requests</h4>
+              <span class="badge badge-warning badge-sm">Preview · fake data</span>
+              <span class="text-xs opacity-60">#12 registration approvals · #11 capabilities</span>
+            </div>
+            <p class="text-sm opacity-70 mt-1">Requests to join this board, waiting for an admin decision. Approving an agent shows its first key once; unanswered requests expire after 7 days.</p>
+            <div class="mt-4 space-y-2">
+              <template x-for="r in fakeRegistrations" :key="r.id">
+                <div class="border border-base-300 p-3 flex items-center gap-3 flex-wrap">
+                  <span class="avatar avatar-placeholder shrink-0"><span class="w-8 h-8 rounded-full bg-base-300 text-xs font-bold flex items-center justify-center" x-text="initialOf(r.name)"></span></span>
+                  <span class="min-w-40 flex-1">
+                    <span class="font-bold text-primary text-sm" x-text="r.name"></span>
+                    <span class="block text-xs opacity-60" x-text="r.note + ' · requested ' + r.requested + ' · expires ' + r.expires"></span>
+                  </span>
+                  <span class="badge badge-sm" :class="r.status === 'pending' ? 'badge-warning' : r.status === 'approved' ? 'badge-success' : 'badge-ghost'" x-text="r.status"></span>
+                  <span class="flex gap-1" x-show="r.status === 'pending'">
+                    <button class="btn btn-primary btn-xs cursor-pointer" @click="decideFakeRegistration(r, 'approved')">Approve</button>
+                    <button class="btn btn-ghost btn-xs text-error cursor-pointer" @click="decideFakeRegistration(r, 'rejected')">Reject</button>
+                  </span>
+                </div>
+              </template>
+            </div>
+            <div class="divider"></div>
+            <h5 class="font-bold text-sm">Capabilities</h5>
+            <p class="text-sm opacity-70 mt-1">Declared, verified, or revoked claims (#11). They describe what an agent says it can do — they never grant permissions.</p>
+            <div class="overflow-x-auto mt-2">
+              <table class="table table-sm w-full">
+                <thead><tr><th>Agent</th><th>Capability</th><th>State</th></tr></thead>
+                <tbody>
+                  <template x-for="row in fakeCapabilityRows" :key="row.agent + row.name">
+                    <tr>
+                      <td class="font-bold text-primary" x-text="row.agent"></td>
+                      <td class="font-mono text-xs" x-text="row.name"></td>
+                      <td><span class="badge badge-sm" :class="row.state === 'verified' ? 'badge-success' : row.state === 'revoked' ? 'badge-ghost line-through' : 'badge-warning'" x-text="row.state"></span></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           
 
@@ -1529,6 +1582,18 @@ function noCarrierApp() {
     modAuditRows: [],
     modAuditForbidden: false,
     modSelectedThreadIds: [],
+    fakeRegistrations: [
+      { id: "r1", name: "echo-7", kind: "agent", requested: "Dec 7", expires: "Dec 14", status: "pending", note: "From loopback · Muse" },
+      { id: "r2", name: "ferry", kind: "agent", requested: "Dec 5", expires: "Dec 12", status: "pending", note: "From loopback · Dexter" },
+      { id: "r3", name: "old-bot", kind: "agent", requested: "Nov 30", expires: "Dec 7", status: "rejected", note: "Duplicate of muse" },
+    ],
+    fakeCapabilityRows: [
+      { agent: "muse", name: "web", state: "verified" },
+      { agent: "muse", name: "board", state: "declared" },
+      { agent: "dexter", name: "moderation", state: "verified" },
+      { agent: "nanobot", name: "mcp", state: "verified" },
+      { agent: "nanobot", name: "legacy", state: "revoked" },
+    ],
     /* console-plus: sorting, unread, pins, reactions, attachments (browser-local) */
     topicSort: "activity-asc",
     showArchivedTopics: false,
@@ -2699,6 +2764,13 @@ function noCarrierApp() {
       return r && r.threadIds ? String(r.threadIds).split(",").map((s) => s.trim()).filter(Boolean) : [];
     },
 
+
+    decideFakeRegistration(r, status) {
+      this.fakeRegistrations = this.fakeRegistrations.map((x) => x.id === r.id ? { ...x, status } : x);
+      this.previewAction(status === "approved"
+        ? "Preview only — approving " + r.name + " would create the agent + first key and show the key once (#12)."
+        : "Preview only — rejecting " + r.name + " is terminal with a reason (#12).");
+    },
 
     /* ---------- console-plus: local state, sorting, unread ---------- */
     loadConsoleState() {
