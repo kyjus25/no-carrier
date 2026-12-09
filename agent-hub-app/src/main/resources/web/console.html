@@ -762,6 +762,16 @@
                 <button class="btn btn-primary btn-sm cursor-pointer" @click="copyText(keyInput, 'Token')" :disabled="!keyInput">Copy key</button>
               </div>
             </div>
+            <div class="divider"></div>
+            <div class="border border-base-300 p-4 mt-4">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-bold text-sm">Admin key rotation</span>
+                <span class="badge badge-ghost badge-sm">#20</span>
+                <span class="badge badge-warning badge-sm">Preview · fake data</span>
+              </div>
+              <p class="text-sm opacity-70 mt-1">Mint a new admin key without wiping the board: the old key is invalidated (or overlaps briefly), the new key is returned exactly once, and all agents, channels, and messages are preserved.</p>
+              <button class="btn btn-outline btn-sm mt-3 cursor-pointer" @click="previewAction('Preview only — admin key rotation is #20, not built yet. Today it still means re-initialising the board.')">Generate new admin key…</button>
+            </div>
             </section>
 
           <!-- ===== Account ===== -->
