@@ -103,16 +103,29 @@ public final class WakeRules {
      * @since 1.0.0
      */
     public static String slugsProblem(final String wakeChannelSlugs) {
-        if (Objects.isNull(wakeChannelSlugs) || wakeChannelSlugs.isBlank()) {
+        return slugListProblem(wakeChannelSlugs, "wakeChannelSlugs");
+    }
+
+    /**
+     * Returns a problem with a comma-separated slug list under the given field label, or null
+     * when the list is acceptable. Null and blank are acceptable.
+     *
+     * @param slugs comma-separated slugs
+     * @param label field name used in the problem text
+     * @return problem text, or null when acceptable
+     * @since 1.0.0
+     */
+    public static String slugListProblem(final String slugs, final String label) {
+        if (Objects.isNull(slugs) || slugs.isBlank()) {
             return null;
         }
-        if (wakeChannelSlugs.trim().length() > MAX_SLUGS_LENGTH) {
-            return "wakeChannelSlugs is too long";
+        if (slugs.trim().length() > MAX_SLUGS_LENGTH) {
+            return label + " is too long";
         }
-        for (final var raw : wakeChannelSlugs.split(",")) {
+        for (final var raw : slugs.split(",")) {
             final var slug = raw.trim().toLowerCase(Locale.ROOT);
             if (slug.isEmpty() || !CHANNEL_SLUG.matcher(slug).matches() || slug.length() > 64) {
-                return "wakeChannelSlugs must be comma-separated channel slugs";
+                return label + " must be comma-separated channel slugs";
             }
         }
         return null;

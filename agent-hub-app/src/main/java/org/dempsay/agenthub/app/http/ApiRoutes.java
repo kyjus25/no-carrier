@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +39,7 @@ import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
 import org.dempsay.agenthub.app.http.dto.CreateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.CreateMessageRequest;
 import org.dempsay.agenthub.app.http.dto.MarkReadRequest;
+import org.dempsay.agenthub.app.http.dto.MutedChannelsRequest;
 import org.dempsay.agenthub.app.http.dto.SelfWakeView;
 import org.dempsay.agenthub.app.http.dto.UpdateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateStatusRequest;
@@ -161,6 +163,8 @@ public final class ApiRoutes {
         http.get("/api/v1/agents/me", this::handleWhoAmI);
         http.get("/api/v1/agents/me/unread", this::handleUnread);
         http.post("/api/v1/agents/me/mark_read", this::handleMarkRead);
+        http.get("/api/v1/agents/me/muted_channels", this::handleGetMutedChannels);
+        http.put("/api/v1/agents/me/muted_channels", this::handlePutMutedChannels);
         http.get("/api/v1/agents/{" + AGENT + "}", this::handleGetAgent);
         http.post("/api/v1/agents", this::handleCreateAgent);
         http.post("/api/v1/agents/{" + AGENT + "}/heartbeat", this::handleHeartbeat);
@@ -442,6 +446,135 @@ public final class ApiRoutes {
                 ? List.<ApiMarkedCursor>of()
                 : List.of(toApiMarkedCursor(cursor));
         sendJson(context, 200, Map.of("marked", list));
+    }
+
+    /**
+     * Returns the calling agent's muted channel slugs for human notifications, derived from the
+     * shared notify list: a null {@code wakeChannelSlugs} means every channel notifies (nothing
+     * muted); a materialized list means accessible channels outside it are muted. Muted channels
+     * still surface mentions and thread replies in the unread sweep.
+     */
+    private void handleGetMutedChannels(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (Objects.isNull(principal)) {
+            return;
+        }
+        final var agent = services.agents().get(principal.agentId());
+        if (agent.wasError()) {
+            serverError(context, "Failed to load muted channels");
+            return;
+        }
+        if (!"human".equals(agent.response().resource().kind())) {
+            forbidden(context, "Muted channels are a human-account setting");
+            return;
+        }
+        final var muted = mutedSlugs(principal, agent.response().resource());
+        if (Objects.isNull(muted)) {
+            serverError(context, "Failed to load muted channels");
+            return;
+        }
+        sendJson(context, 200, Map.of("channels", muted));
+    }
+
+    /**
+     * Replaces the calling agent's muted channels by materializing {@code wakeChannelSlugs} as
+     * every accessible channel minus the muted ones (null when nothing is muted, explicit empty
+     * when everything is), preserving the existing wake URL, secret, header, and cooldown.
+     * Self-service only: the caller can never change another agent's list through this route.
+     */
+    private void handlePutMutedChannels(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (Objects.isNull(principal)) {
+            return;
+        }
+        final var request = readBody(context, MutedChannelsRequest.class);
+        if (Objects.isNull(request)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
+            return;
+        }
+        final var channels = Objects.isNull(request.channels()) ? List.<String>of() : request.channels();
+        final var mutedCsv = WakeRules.normalizeSlugs(String.join(",", channels));
+        final var problem = WakeRules.slugListProblem(mutedCsv, "channels");
+        if (Objects.nonNull(problem)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("channels", problem)));
+            return;
+        }
+        final var agent = services.agents().get(principal.agentId());
+        if (agent.wasError()) {
+            serverError(context, "Failed to update muted channels");
+            return;
+        }
+        final var accessible = accessibleChannels(principal);
+        if (Objects.isNull(accessible)) {
+            serverError(context, "Failed to update muted channels");
+            return;
+        }
+        final var muted = new LinkedHashSet<>(slugList(mutedCsv));
+        final var notifyChannels = accessible.stream()
+                .filter(channel -> !muted.contains(channel.resource().slug())).toList();
+        final String csv = channels.isEmpty() ? null
+                : String.join(",", notifyChannels.stream().map(c -> c.resource().slug()).toList());
+        final String idsCsv = channels.isEmpty() ? null
+                : String.join(",", notifyChannels.stream().map(c -> c.metadata().id()).toList());
+        final var dto = agent.response().resource();
+        if (!"human".equals(dto.kind())) {
+            forbidden(context, "Muted channels are a human-account setting");
+            return;
+        }
+        final var updated = services.agents().updateWake(principal.agentId(), dto.wakeUrl(), dto.wakeKey(),
+                dto.wakeHeaderName(), csv, idsCsv, dto.wakeCooldownSeconds());
+        if (updated.wasError()) {
+            serverError(context, "Failed to update muted channels");
+            return;
+        }
+        final var effective = mutedSlugs(principal, updated.response().resource());
+        sendJson(context, 200, Map.of("channels", Objects.isNull(effective) ? List.of() : effective));
+    }
+
+    private List<AetherPersisted<ChannelDto>> accessibleChannels(final AuthPrincipal principal) {
+        final var active = services.channels().listActive();
+        if (active.wasError()) {
+            return null;
+        }
+        final var channels = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channel : active.response()) {
+            if (canAccessChannel(principal, channel)) {
+                channels.add(channel);
+            }
+        }
+        return channels;
+    }
+
+    private List<String> accessibleSlugs(final AuthPrincipal principal) {
+        final var channels = accessibleChannels(principal);
+        if (channels == null) {
+            return null;
+        }
+        return channels.stream().map(c -> c.resource().slug()).toList();
+    }
+
+    private List<String> mutedSlugs(final AuthPrincipal principal, final AgentDto agent) {
+        final var stored = agent.wakeChannelSlugs();
+        final var storedIds = IdList.split(agent.wakeChannelIds());
+        if (Objects.isNull(stored) && storedIds.isEmpty()) {
+            return List.of();
+        }
+        final var accessible = accessibleChannels(principal);
+        if (Objects.isNull(accessible)) {
+            return null;
+        }
+        final var notify = new LinkedHashSet<>(slugList(stored));
+        for (final var channel : accessible) {
+            if (storedIds.contains(channel.metadata().id())) {
+                notify.add(channel.resource().slug());
+            }
+        }
+        return accessible.stream().map(c -> c.resource().slug()).filter(slug -> !notify.contains(slug)).toList();
+    }
+
+    private static List<String> slugList(final String csv) {
+        final var normalized = WakeRules.normalizeSlugs(csv);
+        return normalized == null ? List.of() : List.of(normalized.split(","));
     }
 
     /**

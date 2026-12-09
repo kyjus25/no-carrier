@@ -116,6 +116,8 @@ public final class HubServiceFactory {
         final var credentials = new CredentialServiceImpl(credentialStore, hasher);
         final var channels = new ChannelService(channelStore);
         final var memberships = new ChannelMembershipService(membershipStore);
+        agents.setChannelPort(channels);
+        channels.setAgentRegistry(agents);
         final var authorization = new AuthorizationService(memberships);
         final HubSettingsDtoStore settingsStore = persistent
                 ? new FsHubSettingsDtoStore(dataDir)
@@ -131,7 +133,7 @@ public final class HubServiceFactory {
                 notifications,
                 new BootstrapCredentialService(agents, credentials),
                 new WakeSettingsService(agents, settingsStore, channels),
-                new ReadCursorService(readCursorStore, messagesAccess, channels, authorization),
+                new ReadCursorService(readCursorStore, messagesAccess, channels, authorization, agents),
                 new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()),
                 new AuditService(auditEntryStore),
                 new ChannelAccessService(channels, agents, authorization),

@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -18,6 +19,9 @@ import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.api.model.ReadCursorDto;
 import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
+import org.dempsay.agenthub.core.IdList;
+import org.dempsay.agenthub.core.WakeRules;
+import org.dempsay.agenthub.core.port.AgentRegistryPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.AuthorizationPort;
 import org.dempsay.agenthub.core.port.ChannelPort;
@@ -52,6 +56,7 @@ public final class ReadCursorService implements ReadCursorPort {
     private final IndexedMessageAccess messages;
     private final ChannelPort channels;
     private final AuthorizationPort authorization;
+    private final AgentRegistryPort agents;
     private final ConcurrentHashMap<String, Object> writeLocks = new ConcurrentHashMap<>();
 
     /**
@@ -61,16 +66,19 @@ public final class ReadCursorService implements ReadCursorPort {
      * @param messages indexed message access; archived rows are not opened unless requested
      * @param channels channel port
      * @param authorization authorization port
+     * @param agents agent registry, read for the caller's name and muted channels
      */
     public ReadCursorService(
             final ReadCursorDtoStore cursors,
             final IndexedMessageAccess messages,
             final ChannelPort channels,
-            final AuthorizationPort authorization) {
+            final AuthorizationPort authorization,
+            final AgentRegistryPort agents) {
         this.cursors = cursors;
         this.messages = messages;
         this.channels = channels;
         this.authorization = authorization;
+        this.agents = agents;
     }
 
     @Override
@@ -116,6 +124,21 @@ public final class ReadCursorService implements ReadCursorPort {
             storedCursors = Map.of();
         }
 
+        // Human accounts carry one notify list in wakeChannelSlugs: a materialized list gates
+        // ordinary posts below (mentions/thread replies always surface), while a null list reads
+        // as explicit-all for humans. Automated accounts are not filtered here at all — their
+        // unread sweep keeps the existing cursor-only semantics and wake extras stay wake-only.
+        final var agentId = principal.agentId().toString();
+        final var agentRead = agents.get(principal.agentId());
+        final var human = agentRead.wasNoError() && "human".equals(agentRead.response().resource().kind());
+        final var notifySlugs = agentRead.wasNoError()
+                ? channelSlugSet(agentRead.response().resource().wakeChannelSlugs()) : Set.of();
+        final var notifyIds = agentRead.wasNoError()
+                ? new HashSet<>(IdList.split(agentRead.response().resource().wakeChannelIds())) : Set.of();
+        final var notifyListMaterialized = human
+                && (agentRead.response().resource().wakeChannelSlugs() != null
+                || agentRead.response().resource().wakeChannelIds() != null);
+        final var agentName = agentRead.wasNoError() ? agentRead.response().resource().name() : null;
         final int effectiveLimit = Math.min(limitPerChannel > 0 ? limitPerChannel : DEFAULT_LIMIT, MAX_LIMIT);
 
         final var unreadChannels = new ArrayList<UnreadChannel>();
@@ -125,6 +148,17 @@ public final class ReadCursorService implements ReadCursorPort {
             if (loadedMessages.wasError()) {
                 return ExceptionalResponse.failure();
             }
+            // Thread participants for the human-notifiable check, per channel
+            // (threads never span channels; computed from the full loaded set
+            // before cursor filtering, matching the pre-archiving semantics).
+            final var messageIds = new ArrayList<String>();
+            final var threadIds = new ArrayList<String>();
+            final var authors = new ArrayList<String>();
+            for (final var item : loadedMessages.response()) {
+                messageIds.add(item.metadata().id());
+                threadIds.add(item.resource().threadId());
+                authors.add(item.resource().authorAgentId());
+            }
             final var list = new ArrayList<>(loadedMessages.response());
             list.removeIf(message -> hiddenFromUnread(message.resource(), includeArchived));
             if (list.isEmpty()) {
@@ -132,6 +166,10 @@ public final class ReadCursorService implements ReadCursorPort {
             }
             list.sort(NEWEST_FIRST);
             filterUnread(list, explicitAfter, storedCursors.get(channelId));
+            if (notifyListMaterialized && !notifyIds.contains(channelId)
+                    && !notifySlugs.contains(channel.resource().slug().toLowerCase(Locale.ROOT))) {
+                list.removeIf(m -> !humanNotifiable(m, agentId, agentName, messageIds, threadIds, authors));
+            }
             if (list.isEmpty()) {
                 continue;
             }
@@ -432,6 +470,32 @@ public final class ReadCursorService implements ReadCursorPort {
 
     private static boolean isCursorNoOp(final MessageDto message) {
         return message.isArchived() || message.isSummary();
+    }
+
+    private static Set<String> channelSlugSet(final String slugList) {
+        final var normalized = WakeRules.normalizeSlugs(slugList);
+        return normalized == null ? Set.of() : Set.of(normalized.split(","));
+    }
+
+    /**
+     * Whether one unread message outside the notify list still notifies the agent: it mentions the
+     * agent by name, or it is a reply in a thread the agent started or has posted in. Tombstones
+     * and the agent's own messages never notify, mirroring the wake selector.
+     */
+    private static boolean humanNotifiable(final AetherPersisted<MessageDto> message, final String agentId,
+            final String agentName, final List<String> messageIds, final List<String> threadIds,
+            final List<String> authors) {
+        final var dto = message.resource();
+        if (Boolean.TRUE.equals(dto.deleted()) || agentId.equals(dto.authorAgentId())) {
+            return false;
+        }
+        if (agentName != null && WakeRules.extractMentions(dto.body())
+                .contains(agentName.trim().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        final var rootId = dto.threadId() != null ? dto.threadId() : dto.parentMessageId();
+        return rootId != null
+                && WakeRelevance.participants(rootId, messageIds, threadIds, authors).contains(agentId);
     }
 
     private static void filterUnread(final List<AetherPersisted<MessageDto>> list,

@@ -9,6 +9,7 @@ import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.AgentDtoStore;
 import org.dempsay.agenthub.core.port.AgentRegistryPort;
+import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
@@ -21,14 +22,46 @@ public class AgentRegistryService implements AgentRegistryPort {
     private static final int SEQ_RETRY_LIMIT = 5;
 
     private final AgentDtoStore store;
+    private ChannelPort channels;
 
     public AgentRegistryService(final AgentDtoStore store) {
         this.store = store;
     }
 
+    /**
+     * Wires the channel port used to materialize a human account's notify list at creation.
+     * Optional: without it, human accounts keep a null list (read as implicit-all).
+     *
+     * @param channels channel port
+     */
+    public void setChannelPort(final ChannelPort channels) {
+        this.channels = channels;
+    }
+
+    /**
+     * Humans start explicit-all: at creation their notify list materializes to every active
+     * channel slug (empty string when there are none yet, distinct from null). Automated
+     * accounts keep whatever list was passed (null = home-only wake, existing semantics).
+     * Channel creation/deletion maintains materialized human lists in {@code ChannelService}.
+     */
+    private AgentDto materializeHumanList(final AgentDto dto) {
+        if (channels == null || !"human".equals(dto.kind()) || dto.wakeChannelSlugs() != null) {
+            return dto;
+        }
+        final var active = channels.listActive();
+        if (active.wasError()) {
+            return dto;
+        }
+        final var slugs = active.response().stream().map(c -> c.resource().slug()).toList();
+        final var ids = active.response().stream().map(c -> c.metadata().id()).toList();
+        return dto.withWake(dto.wakeUrl(), dto.wakeKey(), dto.wakeHeaderName(),
+                String.join(",", slugs), dto.wakeCooldownSeconds())
+                .withWakeChannels(String.join(",", ids), String.join(",", slugs));
+    }
+
     @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> create(final AgentDto dto) {
-        final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
+        final var response = store.create(e -> { }, AetherPrincipal.system(), materializeHumanList(dto));
         if (response.wasNoError()) {
             return ExceptionalResponse.success(response.response());
         } else {

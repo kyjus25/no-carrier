@@ -1,6 +1,9 @@
 package org.dempsay.agenthub.core.service;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
@@ -11,12 +14,16 @@ import java.util.stream.Collectors;
 import org.dempsay.aether.api.access.AetherPrincipal;
 import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.aether.api.store.UpdateOptions;
+import org.dempsay.agenthub.api.model.AgentDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.core.IdList;
+import org.dempsay.agenthub.core.WakeRules;
+import org.dempsay.agenthub.core.port.AgentRegistryPort;
 import org.dempsay.agenthub.core.port.ChannelPort;
 import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
+import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 
 /**
  * Default channel service using Aether stores.
@@ -35,9 +42,20 @@ public class ChannelService implements ChannelPort {
 
     private final ChannelDtoStore store;
     private final Object slugLock = new Object();
+    private AgentRegistryPort agents;
 
     public ChannelService(final ChannelDtoStore store) {
         this.store = store;
+    }
+
+    /**
+     * Wires the agent registry used to maintain materialized human notify lists when channels
+     * come and go. Optional: without it, lists are left as stored (used by unit tests).
+     *
+     * @param agents agent registry port
+     */
+    public void setAgentRegistry(final AgentRegistryPort agents) {
+        this.agents = agents;
     }
 
     @Override
@@ -50,11 +68,89 @@ public class ChannelService implements ChannelPort {
             }
             final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
             if (response.wasNoError()) {
+                maintainCreated(dto.slug(), response.response().metadata().id());
                 return ExceptionalResponse.success(response.response());
             } else {
                 return ExceptionalResponse.failure();
             }
         }
+    }
+
+    /**
+     * Keeps human notify lists explicit-all: a human whose list is materialized gains the new
+     * slug, and a human still on the implicit-all null list materializes to every active slug.
+     * Automated accounts are never touched — their wake extras keep existing semantics.
+     * Best-effort: maintenance failures never fail channel creation.
+     */
+    private void maintainCreated(final String slug, final String channelId) {
+        if (agents == null || slug == null || slug.isBlank()) {
+            return;
+        }
+        final var all = agents.list();
+        if (all.wasError()) {
+            return;
+        }
+        final var active = listActive();
+        final List<String> activeSlugs = active.wasNoError()
+                ? active.response().stream().map(c -> c.resource().slug()).toList() : List.of(slug);
+        final List<String> activeIds = active.wasNoError()
+                ? active.response().stream().map(c -> c.metadata().id()).toList() : List.of(channelId);
+        for (final var persisted : all.response()) {
+            final var dto = persisted.resource();
+            if (!"human".equals(dto.kind())) {
+                continue;
+            }
+            final var current = dto.wakeChannelSlugs();
+            final var next = current == null
+                    ? String.join(",", activeSlugs)
+                    : WakeRules.normalizeSlugs(current + "," + slug);
+            final var idSet = new LinkedHashSet<>(
+                    dto.wakeChannelIds() == null ? activeIds : IdList.split(dto.wakeChannelIds()));
+            idSet.add(channelId);
+            updateHumanList(persisted, dto, next, IdList.join(new ArrayList<>(idSet)));
+        }
+    }
+
+    /**
+     * Removes a deleted channel's slug from materialized human notify lists (explicit empty
+     * when it was the last one). Implicit-all (null) lists are left alone.
+     */
+    private void maintainDeleted(final String slug, final String channelId) {
+        if (agents == null || slug == null || slug.isBlank()) {
+            return;
+        }
+        final var all = agents.list();
+        if (all.wasError()) {
+            return;
+        }
+        for (final var persisted : all.response()) {
+            final var dto = persisted.resource();
+            if (!"human".equals(dto.kind()) || dto.wakeChannelSlugs() == null) {
+                continue;
+            }
+            final var set = new LinkedHashSet<>(slugSet(dto.wakeChannelSlugs()));
+            if (!set.remove(slug.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            final var idSet = new LinkedHashSet<>(IdList.split(dto.wakeChannelIds()));
+            idSet.remove(channelId);
+            updateHumanList(persisted, dto, String.join(",", set), IdList.join(new ArrayList<>(idSet)));
+        }
+    }
+
+    private void updateHumanList(final AetherPersisted<AgentDto> persisted, final AgentDto dto,
+            final String csv, final String idsCsv) {
+        final var parsed = ExceptionalSupplier.of(() -> UUID.fromString(persisted.metadata().id())).execute();
+        if (parsed.wasError()) {
+            return;
+        }
+        agents.updateWake(parsed.response(), dto.wakeUrl(), dto.wakeKey(), dto.wakeHeaderName(), csv, idsCsv,
+                dto.wakeCooldownSeconds());
+    }
+
+    private static List<String> slugSet(final String csv) {
+        final var normalized = WakeRules.normalizeSlugs(csv);
+        return normalized == null ? List.of() : List.of(normalized.split(","));
     }
 
     @Override
@@ -221,6 +317,7 @@ public class ChannelService implements ChannelPort {
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {
+            maintainDeleted(channel.slug(), channelId.toString());
             return ExceptionalResponse.success(updateResponse.response());
         } else {
             return ExceptionalResponse.failure();

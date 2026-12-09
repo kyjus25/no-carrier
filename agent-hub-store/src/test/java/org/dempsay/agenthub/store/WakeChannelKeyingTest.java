@@ -221,7 +221,7 @@ class WakeChannelKeyingTest {
     void readCursorsAreKeyedByChannelIdNotSlug() {
         final var cursorStore = new MemoryReadCursorDtoStore();
         final var access = new IndexedMessageAccess(new MemoryMessageDtoStore(), new MemoryMessageVisibilityIndex());
-        final var cursors = new ReadCursorService(cursorStore, access, channels, new AuthorizationService());
+        final var cursors = new ReadCursorService(cursorStore, access, channels, new AuthorizationService(), agents);
         final var messages = new MessageService(access, new NoOpNotificationPort());
         final var channelId = createChannel("general").toString();
         messages.create(MessageDto.post(channelId, OTHER_AUTHOR, "hello", "plain"));

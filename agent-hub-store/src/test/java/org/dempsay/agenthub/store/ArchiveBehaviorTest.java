@@ -78,7 +78,7 @@ class ArchiveBehaviorTest {
         messages = new MessageService(access, notifications);
         final var authorization = new AuthorizationService();
         archive = new ArchiveService(access, channels, agents, new MemoryArchiveAuditDtoStore(), authorization, clock);
-        cursors = new ReadCursorService(new MemoryReadCursorDtoStore(), access, channels, authorization);
+        cursors = new ReadCursorService(new MemoryReadCursorDtoStore(), access, channels, authorization, agents);
 
         archivistId = agents.create(agent("archivist")).response().metadata().id();
         agents.updateCapabilities(UUID.fromString(archivistId), BoardCapabilities.ARCHIVE);

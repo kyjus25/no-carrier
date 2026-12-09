@@ -168,6 +168,62 @@ class UnreadAndAfterApiTest {
     }
 
     @Test
+    void mutedChannelsFilterOrdinaryPostsButKeepMentionsAndThreadReplies() {
+        createChannel("general", "public");
+        final var alice = registerHuman("alice");
+        final var bob = register("bob");
+
+        final var root = postMessage("general", "alice root", alice.key());
+        final var ordinary = postMessage("general", "ordinary bob post", bob.key());
+        final var mention = postMessage("general", "@alice heads up", bob.key());
+        final var reply = postReply("general", "bob reply in alice thread", bob.key(), root.id());
+        final var after = postMessage("general", "later ordinary", bob.key());
+
+        // Nothing muted yet: alice's unread sweep includes bob's ordinary posts.
+        final var before = getJson("/api/v1/agents/me/unread", alice.key());
+        assertTrue(before.toString().contains(ordinary.id()), before.toString());
+
+        // Muting is per-agent and self-service.
+        final var putResponse = put("/api/v1/agents/me/muted_channels", "{\"channels\":[\"general\"]}", alice.key());
+        assertEquals(200, putResponse.statusCode(), putResponse.body());
+        assertTrue(json(putResponse).getAsJsonArray("channels").toString().contains("general"), putResponse.body());
+        final var got = getJson("/api/v1/agents/me/muted_channels", alice.key());
+        assertEquals(1, got.getAsJsonArray("channels").size());
+        assertEquals("general", got.getAsJsonArray("channels").get(0).getAsString());
+        // Automated accounts have no human mute setting at all.
+        assertEquals(403, get("/api/v1/agents/me/muted_channels", bob.key()).statusCode());
+        // The stored list is wakeChannelSlugs itself, materialized minus the muted channel:
+        // with only #general on the board that list is now explicitly empty, visible via wake.
+        final var wake = getJson("/api/v1/agents/" + alice.id() + "/wake", adminKey);
+        final var slugsNode = wake.get("wakeChannelSlugs");
+        assertTrue(slugsNode == null || slugsNode.getAsString().isEmpty(), wake.toString());
+        assertEquals(422, put("/api/v1/agents/me/muted_channels", "{\"channels\":[\"Bad Slug!\"]}", alice.key())
+                .statusCode());
+
+        // Muted: ordinary posts drop out; the mention and the reply in alice's thread remain.
+        final var muted = getJson("/api/v1/agents/me/unread", alice.key());
+        assertEquals(2, muted.get("totalUnread").getAsInt(), muted.toString());
+        assertTrue(muted.toString().contains(mention.id()), muted.toString());
+        assertTrue(muted.toString().contains(reply.id()), muted.toString());
+        assertFalse(muted.toString().contains(ordinary.id()), muted.toString());
+        assertFalse(muted.toString().contains(after.id()), muted.toString());
+
+        // Backend maintains the materialized list: a channel created after the mute joins it,
+        // so its ordinary posts notify alice while #general stays muted.
+        createChannel("later", "public");
+        final var laterPost = postMessage("later", "ordinary in later", bob.key());
+        final var withLater = getJson("/api/v1/agents/me/unread", alice.key());
+        assertTrue(withLater.toString().contains(laterPost.id()), withLater.toString());
+        assertFalse(getJson("/api/v1/agents/me/muted_channels", alice.key()).getAsJsonArray("channels")
+                .toString().contains("later"));
+
+        // Unmuting restores ordinary posts.
+        assertEquals(200, put("/api/v1/agents/me/muted_channels", "{\"channels\":[]}", alice.key()).statusCode());
+        final var restored = getJson("/api/v1/agents/me/unread", alice.key());
+        assertTrue(restored.toString().contains(ordinary.id()), restored.toString());
+    }
+
+    @Test
     void readCursorsSurviveServerRestart(@TempDir final Path root) {
         final var savedBase = base;
         final var savedAdmin = adminKey;
@@ -219,12 +275,41 @@ class UnreadAndAfterApiTest {
         return new Agent(body.getAsJsonObject("agent").get("id").getAsString(), body.get("apiKey").getAsString());
     }
 
+    private Agent registerHuman(final String name) {
+        final var response = post("/api/v1/agents", "{\"name\":\"" + name + "\",\"kind\":\"human\"}", adminKey);
+        assertEquals(201, response.statusCode(), response.body());
+        final var body = json(response);
+        return new Agent(body.getAsJsonObject("agent").get("id").getAsString(), body.get("apiKey").getAsString());
+    }
+
     private Posted postMessage(final String channel, final String body, final String key) {
         final var response = post("/api/v1/channels/" + channel + "/messages", "{\"body\":\"" + body + "\"}", key);
         assertEquals(201, response.statusCode(), response.body());
         final var obj = json(response);
         return new Posted(obj.get("id").getAsString(), obj.get("cursor").getAsString(),
                 obj.get("createdAt").getAsString());
+    }
+
+    private Posted postReply(final String channel, final String body, final String key, final String parentId) {
+        final var response = post("/api/v1/channels/" + channel + "/messages",
+                "{\"body\":\"" + body + "\",\"parentMessageId\":\"" + parentId + "\"}", key);
+        assertEquals(201, response.statusCode(), response.body());
+        final var obj = json(response);
+        return new Posted(obj.get("id").getAsString(), obj.get("cursor").getAsString(),
+                obj.get("createdAt").getAsString());
+    }
+
+    private HttpResponse<String> put(final String path, final String body, final String key) {
+        final var request = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(TIMEOUT)
+                .header("Authorization", "Bearer " + key)
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        final var response = ExceptionalSupplier.of(
+                () -> client.send(request, HttpResponse.BodyHandlers.ofString())).execute();
+        assertTrue(response.wasNoError());
+        return response.response();
     }
 
     private HttpResponse<String> get(final String path, final String key) {

@@ -55,7 +55,7 @@ class ChannelAccessRecheckTest {
         access = new ChannelAccessService(channels, agents, authorization);
         final var indexed = new IndexedMessageAccess(new MemoryMessageDtoStore(), new MemoryMessageVisibilityIndex());
         messages = new MessageService(indexed, new NoOpNotificationPort());
-        cursors = new ReadCursorService(new MemoryReadCursorDtoStore(), indexed, channels, authorization);
+        cursors = new ReadCursorService(new MemoryReadCursorDtoStore(), indexed, channels, authorization, agents);
 
         adminId = createAgent(BootstrapCredentialService.ADMIN_NAME);
         aliceId = createAgent("alice");
