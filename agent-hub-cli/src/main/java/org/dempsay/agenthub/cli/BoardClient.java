@@ -282,6 +282,33 @@ final class BoardClient {
     }
 
     /**
+     * Moves an agent to active, suspended, or revoked.
+     *
+     * @param adminKey administrator key
+     * @param agentId agent id
+     * @param lifecycleState target state
+     * @return the board's answer
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setAgentLifecycle(final String adminKey, final String agentId,
+            final String lifecycleState) {
+        final var payload = new JsonObject();
+        payload.addProperty("lifecycleState", lifecycleState);
+        return exchange("PUT", "/api/v1/agents/" + agentId + "/lifecycle", adminKey, payload.toString());
+    }
+
+    /**
+     * Lists every agent with its state.
+     *
+     * @param adminKey administrator key
+     * @return the board's answer, whose {@code agents} array holds the inventory
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listAgents(final String adminKey) {
+        return exchange("GET", "/api/v1/admin/agents", adminKey, null);
+    }
+
+    /**
      * One JSON answer from the board, including error statuses.
      *
      * @param status HTTP status

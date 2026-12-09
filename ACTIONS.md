@@ -361,3 +361,13 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - Audit: new action `agent.wake.channels.set` (actor = the agent, target = the agent), written after the change succeeds, never for refusals. No lists or secrets in the row.
 - MCP: `get_agent_wake`, `set_agent_wake`, `clear_agent_wake` work on the caller's own id; `wakeUrl` is no longer required in the `set_agent_wake` schema (the board still requires it from an administrator). No new tools, no CLI or console change.
 - Tests: `SelfWakeChannelsApiTest` (9), MCP tool and spec cases. `WakePingTest.onlyAnAdministratorCanChangeWakeSettings` now has the self-GET/DELETE calls made by a different agent, since an agent's own GET/DELETE is intentionally allowed now; its other assertions are unchanged.
+
+## 2026-12-09 — #23 #29 agent and credential lifecycle, admin inventory
+- New `AgentLifecyclePort`/`AgentLifecycleService` (core) behind `HubServiceGraph.lifecycle()`. `PUT /api/v1/agents/{id}/lifecycle` (`active|suspended|revoked`) and `PUT /api/v1/agents/{agent}/credentials/{credential}` (`revoked|active`), administrator only, in `AgentAdminRoutes`. All soft and undoable; revoke is not terminal and does not cascade to credentials (so undo is exact). There was no agent `DELETE` route and none was added.
+- Last-administrator guard (under one lock): the last active administrator, or the last active credential of an active administrator, cannot be suspended or revoked (`409`). Suspended and revoked administrators' credentials do not count.
+- Suspended/revoked agents fail auth on the next request (the auth cache already rereads the agent) and get no wakes (existing `active` checks). `CredentialServicePort` gained `get`, `list`, and `restore`.
+- Audit actions added: `agent.suspend`, `agent.revoke`, `agent.reactivate`, `credential.revoke`, `credential.restore`; written only after a change succeeds, never for refusals. No `reason` field (rows hold identifiers only).
+- Inventory: `GET /api/v1/admin/agents` returns `{agents:[{id,name,status,roles,credentials:[{id,state}],lastSeen}]}`. New nullable `AgentDto.lastSeen`, written by `BearerAuthService` on authenticated requests at most once a minute per agent (injectable `Clock`), separate from the self-reported `lastSeenAt` and `declaredStatus`. Older agent documents still load.
+- CLI: `agent-hub admin agent list [--json]` and `suspend|reactivate|revoke --agent ID`. No MCP tool, no console change.
+- Tests: `AgentLifecycleTest` (15, core with in-memory and filesystem stores), `AgentAdminApiTest` (8), `AgentAdminCommandTest` (3), and one wake case in `WakePingTest`. Full `mvn -DskipDocker verify` green. Not committed.
+

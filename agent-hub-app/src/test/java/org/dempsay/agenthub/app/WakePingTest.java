@@ -587,6 +587,30 @@ class WakePingTest {
     }
 
     @Test
+    void anAgentSuspendedOrRevokedThroughTheAdminRouteGetsNoWakeUntilReactivated() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        createChannel("peyton");
+        setDelay(0);
+        setWake(peyton.id(), stubUrl(), SECRET, null);
+        final var route = "/api/v1/agents/" + peyton.id() + "/lifecycle";
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"suspended\"}", adminKey).statusCode());
+        postMessage("peyton", "while suspended", nanobot.key(), null);
+        pause(600);
+        assertEquals(0, hits.size(), "a suspended agent is not woken");
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"revoked\"}", adminKey).statusCode());
+        postMessage("peyton", "while revoked", nanobot.key(), null);
+        pause(600);
+        assertEquals(0, hits.size(), "a revoked agent is not woken");
+
+        assertEquals(200, put(route, "{\"lifecycleState\":\"active\"}", adminKey).statusCode());
+        postMessage("peyton", "after reactivation", nanobot.key(), null);
+        assertEquals(1, awaitCount(1, 2_000), "reactivation restores wakes");
+    }
+
+    @Test
     void extraWakeChannelsAreStoredByChannelIdWhileSlugsStayTheEdgeFormat() {
         final var peyton = register("peyton");
         createChannel("weekly-work");

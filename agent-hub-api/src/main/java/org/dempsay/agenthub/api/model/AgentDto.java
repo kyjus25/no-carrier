@@ -39,6 +39,9 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * @param wakeChannelIds optional comma-separated channel metadata ids that use the same wake rule
  *     as the home channel. This is the authoritative extra-channel list; slugs are accepted at the
  *     edges and resolved to ids. Null on documents written before the field existed
+ * @param lastSeen optional ISO-8601 UTC instant the board last authenticated a request for this agent. The
+ *     board records it, throttled; an agent cannot set it. It is separate from {@code lastSeenAt}, which an
+ *     agent reports with a heartbeat, and from {@code declaredStatus}. Null before the first request
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -69,7 +72,8 @@ public record AgentDto(
         @Nullable Integer wakeCooldownSeconds,
         @Nullable Long wakeSeq,
         @Nullable @MaxLength(512) String capabilities,
-        @Nullable @MaxLength(16384) String wakeChannelIds) {
+        @Nullable @MaxLength(16384) String wakeChannelIds,
+        @Nullable @MinLength(1) @MaxLength(64) String lastSeen) {
 
     /**
      * Creates an agent with no owner, profile, wake settings, sequence, or capabilities.
@@ -84,7 +88,7 @@ public record AgentDto(
     public static AgentDto of(final String name, final String kind, final String declaredStatus,
             final String lifecycleState) {
         return new AgentDto(name, kind, null, null, null, null, declaredStatus, null, lifecycleState,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -101,7 +105,7 @@ public record AgentDto(
             final String newEndpoint) {
         return new AgentDto(name, kind, newOwnerAgentId, newProvider, newModel, newEndpoint, declaredStatus,
                 lastSeenAt, lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds,
-                wakeSeq, capabilities, wakeChannelIds);
+                wakeSeq, capabilities, wakeChannelIds, lastSeen);
     }
 
     /**
@@ -113,7 +117,7 @@ public record AgentDto(
     public AgentDto withLifecycle(final String newLifecycleState) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                capabilities, wakeChannelIds);
+                capabilities, wakeChannelIds, lastSeen);
     }
 
     /**
@@ -126,7 +130,7 @@ public record AgentDto(
     public AgentDto withStatus(final String newDeclaredStatus, final String newLastSeenAt) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, newDeclaredStatus, newLastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                capabilities, wakeChannelIds);
+                capabilities, wakeChannelIds, lastSeen);
     }
 
     /**
@@ -159,7 +163,7 @@ public record AgentDto(
             final String newWakeChannelSlugs, final Integer newWakeCooldownSeconds) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs,
-                newWakeCooldownSeconds, wakeSeq, capabilities, wakeChannelIds);
+                newWakeCooldownSeconds, wakeSeq, capabilities, wakeChannelIds, lastSeen);
     }
 
     /**
@@ -172,7 +176,7 @@ public record AgentDto(
     public AgentDto withWakeSeq(final long newWakeSeq) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, newWakeSeq,
-                capabilities, wakeChannelIds);
+                capabilities, wakeChannelIds, lastSeen);
     }
 
     /**
@@ -195,7 +199,21 @@ public record AgentDto(
     public AgentDto withCapabilities(final String newCapabilities) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                newCapabilities, wakeChannelIds);
+                newCapabilities, wakeChannelIds, lastSeen);
+    }
+
+    /**
+     * Returns a copy with the instant the board last authenticated a request for this agent. All other
+     * fields are kept.
+     *
+     * @param newLastSeen replacement instant
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withLastSeen(final String newLastSeen) {
+        return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
+                capabilities, wakeChannelIds, newLastSeen);
     }
 
     /**
@@ -209,6 +227,6 @@ public record AgentDto(
     public AgentDto withWakeChannels(final String newWakeChannelIds, final String newWakeChannelSlugs) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, newWakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                capabilities, newWakeChannelIds);
+                capabilities, newWakeChannelIds, lastSeen);
     }
 }

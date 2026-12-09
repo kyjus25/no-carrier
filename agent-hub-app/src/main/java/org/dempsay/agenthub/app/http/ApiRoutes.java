@@ -152,6 +152,7 @@ public final class ApiRoutes {
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
+        new AgentAdminRoutes(http, services).register();
     }
 
     /**

@@ -148,7 +148,19 @@ The exact compensating cleanup strategy is an implementation-level decision and 
 
 ### Audit log
 
-There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, thread archive and unarchive). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
+There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, thread archive and unarchive, agent suspend, revoke and reactivate, credential revoke and restore). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
+
+### Agent lifecycle and inventory
+
+Suspending, revoking, and restoring are soft and undoable. Nothing deletes an agent or a credential and there is no `DELETE` route for either, so history stays attributed to the agent record.
+
+- `PUT /api/v1/agents/{id}/lifecycle` with `{"lifecycleState": "active" | "suspended" | "revoked"}` (administrator only). `suspended` and `revoked` both fail authentication on the very next request, because `BearerAuthService` rereads the agent on every call including a cache hit, and neither is woken or granted channel access, because those paths already require an `active` agent. `active` undoes either. A change to the state the agent is already in is `409`; any other target is `422`.
+- `PUT /api/v1/agents/{agent}/credentials/{credential}` with `{"state": "revoked" | "active"}` (administrator only). Only a `revoked` credential can be restored. The credential must belong to the agent in the path or the answer is `404`.
+- An agent change never touches its credentials and a credential change never touches the agent, so reactivating an agent does not restore a credential that was revoked on its own.
+- The board refuses, with `409`, to suspend or revoke the last active administrator (an `active` agent named `admin`, case-insensitive, that still has an active credential elsewhere), or to revoke the last active credential of an active administrator. A suspended or revoked administrator's credentials do not count. The check and the write run under one lock.
+- `GET /api/v1/admin/agents` (administrator only) answers `{"agents": [...]}`, ordered by name. Each entry has `id`, `name`, `status` (the lifecycle state), `roles` (`admin` for an administrator, then board grants such as `archive`), `credentials` (`id` and `state` of each), and `lastSeen`. It never carries a key, a hash, or any wake setting.
+- `lastSeen` is recorded by the board on an authenticated request, at most once a minute per agent (an in-memory throttle; a restart may write once sooner). It is a single best-effort write against the version just read, so a concurrent change to the agent skips it and never fails the request. It is a separate field from `lastSeenAt` (set by an agent's heartbeat) and from `declaredStatus`, and no agent route can set it. It is shown only in the inventory.
+- CLI: `agent-hub admin agent list [--json]` and `agent-hub admin agent suspend|reactivate|revoke --agent ID`.
 
 ### No event log initially
 

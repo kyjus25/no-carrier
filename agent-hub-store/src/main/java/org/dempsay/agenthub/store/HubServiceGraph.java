@@ -1,5 +1,6 @@
 package org.dempsay.agenthub.store;
 
+import org.dempsay.agenthub.core.port.AgentLifecyclePort;
 import org.dempsay.agenthub.core.port.AgentRegistryPort;
 import org.dempsay.agenthub.core.port.ArchivePort;
 import org.dempsay.agenthub.core.port.AuditPort;
@@ -34,6 +35,7 @@ import org.dempsay.agenthub.core.port.WakeSettingsPort;
  * @param archive channel archiving, summaries, and pins
  * @param audit append-only audit log of administrative and destructive actions
  * @param channelAccess current-state channel access checks
+ * @param lifecycle suspend, revoke, and restore of agents and credentials, and the agent inventory
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0
  */
@@ -50,5 +52,6 @@ public record HubServiceGraph(
         ReadCursorPort readCursors,
         ArchivePort archive,
         AuditPort audit,
-        ChannelAccessPort channelAccess) {
+        ChannelAccessPort channelAccess,
+        AgentLifecyclePort lifecycle) {
 }

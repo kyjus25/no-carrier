@@ -27,6 +27,21 @@ public interface AuditPort {
     /** Action: an agent replaced or cleared its own extra wake channels. */
     String AGENT_WAKE_CHANNELS_SET = "agent.wake.channels.set";
 
+    /** Action: an agent was suspended. It can be reactivated. */
+    String AGENT_SUSPEND = "agent.suspend";
+
+    /** Action: an agent was revoked. It can be reactivated. */
+    String AGENT_REVOKE = "agent.revoke";
+
+    /** Action: a suspended or revoked agent was made active again. */
+    String AGENT_REACTIVATE = "agent.reactivate";
+
+    /** Action: one credential was revoked. It can be restored. */
+    String CREDENTIAL_REVOKE = "credential.revoke";
+
+    /** Action: a revoked credential was made active again. */
+    String CREDENTIAL_RESTORE = "credential.restore";
+
     /** Action: the board-wide wake delay was changed. */
     String WAKE_DELAY_SET = "settings.wake_delay.set";
 

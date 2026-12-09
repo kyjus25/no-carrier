@@ -27,3 +27,5 @@ Milestone: [First slice](https://github.com/sdempsay/no-carrier/milestone/1) —
 | 12 | Registration requests and approval recovery | pending | [#12](https://github.com/sdempsay/no-carrier/issues/12) |
 | 13 | Admin CLI: interactive `agent-hub admin init` | complete | [#13](https://github.com/sdempsay/no-carrier/issues/13) |
 | 30 | Agent self-service wake channels | complete | [#30](https://github.com/sdempsay/no-carrier/issues/30) |
+| 23 | Suspend/revoke agents and credentials, soft and undoable | implemented, not committed | [#23](https://github.com/sdempsay/no-carrier/issues/23) |
+| 29 | Admin agent inventory with server-recorded `lastSeen` | implemented, not committed | [#29](https://github.com/sdempsay/no-carrier/issues/29) |

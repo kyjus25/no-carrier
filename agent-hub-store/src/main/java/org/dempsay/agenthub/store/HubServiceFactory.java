@@ -15,6 +15,7 @@ import org.dempsay.agenthub.api.model.HubSettingsDtoStore;
 import org.dempsay.agenthub.api.model.MessageDtoStore;
 import org.dempsay.agenthub.api.model.ReadCursorDtoStore;
 import org.dempsay.agenthub.core.port.CredentialHashPort;
+import org.dempsay.agenthub.core.service.AgentLifecycleService;
 import org.dempsay.agenthub.core.service.AgentRegistryService;
 import org.dempsay.agenthub.core.service.ArchiveService;
 import org.dempsay.agenthub.core.service.IndexedMessageAccess;
@@ -125,7 +126,8 @@ public final class HubServiceFactory {
                 new ReadCursorService(readCursorStore, messagesAccess, channels, authorization),
                 new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()),
                 new AuditService(auditEntryStore),
-                new ChannelAccessService(channels, agents, authorization));
+                new ChannelAccessService(channels, agents, authorization),
+                new AgentLifecycleService(agents, credentials));
     }
 
     private static void createDirectories(final Path dataDir) {
