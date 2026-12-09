@@ -440,6 +440,11 @@
                     <span class="text-xs opacity-60" x-text="fmtTime(records[openThreadId].createdAt)"></span>
                   </div>
                   <p class="text-sm mt-1 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(records[openThreadId])"></p>
+                  <div class="flex flex-wrap gap-1 mt-2" aria-label="Reactions">
+                    <template x-for="r in reactionsFor(records[openThreadId].id)" :key="records[openThreadId].id + r.e">
+                      <button class="btn btn-xs cursor-pointer border" :class="r.mine ? 'border-primary text-primary' : 'border-base-300 opacity-70 hover:opacity-100'" @click="toggleReaction(records[openThreadId].id, r.e)" :title="'Toggle ' + r.e + ' reaction'"><span x-text="r.e"></span><span x-show="r.n > 0" x-text="r.n"></span></button>
+                    </template>
+                  </div>
                   <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
                     <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="records[openThreadId].deleted" @click="copyText(records[openThreadId].body, 'Message')">Copy</button>
                     <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(records[openThreadId].id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
@@ -457,6 +462,11 @@
                       <span class="text-xs opacity-60" x-text="fmtTime(reply.createdAt)"></span>
                     </div>
                     <p class="text-sm mt-1 whitespace-pre-wrap" :class="reply.deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(reply)"></p>
+                    <div class="flex flex-wrap gap-1 mt-2" aria-label="Reactions">
+                      <template x-for="r in reactionsFor(reply.id)" :key="reply.id + r.e">
+                        <button class="btn btn-xs cursor-pointer border" :class="r.mine ? 'border-primary text-primary' : 'border-base-300 opacity-70 hover:opacity-100'" @click="toggleReaction(reply.id, r.e)" :title="'Toggle ' + r.e + ' reaction'"><span x-text="r.e"></span><span x-show="r.n > 0" x-text="r.n"></span></button>
+                      </template>
+                    </div>
                     <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
                       <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="reply.deleted" @click="copyText(reply.body, 'Message')">Copy</button>
                       <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(reply.id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
@@ -1537,6 +1547,7 @@ function noCarrierApp() {
     unreadLoaded: false,
     pinnedTopicIds: [],
     archivedTopicIds: [],
+    myReactions: {},
     showUpdatesPanel: false,
     channelSortMode: "default",
     channelMenuSlug: null,
@@ -2709,6 +2720,7 @@ function noCarrierApp() {
         } catch (e) { return fallback; }
       };
       this.pinnedTopicIds = load("no-carrier.pinnedTopics", []);
+      this.myReactions = load("no-carrier.myReactions", {});
       this.archivedTopicIds = load("no-carrier.archivedTopics", []);
       this.topicSort = load("no-carrier.topicSort", this.topicSort);
       this.channelSortMode = load("no-carrier.channelSort", this.channelSortMode);
@@ -2718,6 +2730,7 @@ function noCarrierApp() {
     persistConsoleState() {
       try {
         localStorage.setItem("no-carrier.pinnedTopics", JSON.stringify(this.pinnedTopicIds));
+        localStorage.setItem("no-carrier.myReactions", JSON.stringify(this.myReactions));
         localStorage.setItem("no-carrier.archivedTopics", JSON.stringify(this.archivedTopicIds));
         localStorage.setItem("no-carrier.topicSort", JSON.stringify(this.topicSort));
         localStorage.setItem("no-carrier.channelSort", JSON.stringify(this.channelSortMode));
@@ -3385,6 +3398,21 @@ function noCarrierApp() {
       this.updateMentionSuggestions();
     },
 
+    /* ---------- console-plus: reactions (your own, stored locally) ---------- */
+    reactionsFor(id) {
+      const mine = this.myReactions[id] || [];
+      const counts = {};
+      mine.forEach((e) => { counts[e] = (counts[e] || 0) + 1; });
+      return ["👍", "❤️", "👀", "🚀"].map((e) => ({ e, n: counts[e] || 0, mine: mine.includes(e) }));
+    },
+    toggleReaction(id, emoji) {
+      const cur = [...(this.myReactions[id] || [])];
+      const i = cur.indexOf(emoji);
+      if (i >= 0) cur.splice(i, 1); else cur.push(emoji);
+      this.myReactions = { ...this.myReactions, [id]: cur };
+      this.persistConsoleState();
+    },
+
     /* ---------- console-plus: Markdown export of a thread ---------- */
     threadBodyHtml(m) {
       if (!m) return "";
@@ -3508,6 +3536,13 @@ function noCarrierApp() {
         lines.push(heading + " " + (this.who(m.authorAgentId) || "unknown") + " · " + this.fmtTime(m.createdAt));
         lines.push("");
         lines.push(m.deleted ? "(deleted)" : (m.body || ""));
+        const counts = {};
+        this.reactionsFor(m.id).forEach((r) => { if (r.n > 0) counts[r.e] = r.n; });
+        const keys = Object.keys(counts);
+        if (keys.length) {
+          lines.push("");
+          lines.push("Reactions: " + keys.map((e) => e + " " + counts[e]).join(" · "));
+        }
         lines.push("");
       };
       fmtMsg(root, "##");
