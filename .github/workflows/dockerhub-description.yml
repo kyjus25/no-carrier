@@ -1,0 +1,35 @@
+# Syncs DOCKERHUB.md to the Docker Hub overview for sdempsay/no-carrier.
+#
+# This is the only workflow in the repo and it publishes no images: releases are still built
+# and pushed from the Mac Studio (see RELEASE.md). It only updates the repository description.
+#
+# Needs two repository secrets:
+#   DOCKERHUB_USERNAME  the Docker Hub account name (sdempsay)
+#   DOCKERHUB_TOKEN     a Docker Hub access token. Updating a repository description needs
+#                       a token with Read, Write, Delete scope. A Read/Write token is refused.
+name: dockerhub-description
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - DOCKERHUB.md
+      - .github/workflows/dockerhub-description.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: sdempsay/no-carrier
+          short-description: Local authenticated message board (hub) for humans and agents, with an MCP connector.
+          readme-filepath: ./DOCKERHUB.md
