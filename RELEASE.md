@@ -13,6 +13,9 @@ issue #22:
    account, signed in on the Mac Studio.
 4. **Repository name `no-carrier`:** `sdempsay/no-carrier`.
 
+5. **Releases go from release branches.** A release is cut from a branch named for the
+   release line (for example `1.0-release`), not from master. See step 0.
+
 The `Dockerfile` is runtime-only. It compiles nothing and only copies in the pre-built exec
 jars, so the Maven build always runs first.
 
@@ -22,6 +25,24 @@ Variables used below:
   on the target host and is not an application setting.
 
 ---
+
+## 0. Cut the release branch and tag
+
+Master carries the next development version (a `-SNAPSHOT`, such as `1.1.0-SNAPSHOT`).
+Releases are cut from a release branch:
+
+1. Create or update the release branch (for example `1.0-release`) and merge master into it,
+   so everything that should ship is in it.
+2. Renumber the Maven version to the release version (a "Renumber to 1.0.1" commit). Use the bare
+   version for the git tag, with no `v` (`1.0.1`, not `v1.0.1`). The image tag and the GitHub
+   release use the same bare version.
+3. Tag that commit, push the branch and the tag, and publish the jars to GitHub Packages.
+4. Check the tag contains what you expect before building an image from it:
+   `git merge-base --is-ancestor <commit> <tag>`. An image built from a branch that is cut
+   before a feature merged will not contain that feature.
+
+Build the image from a clean worktree at the tag (for example
+`git worktree add --detach ../nc-release-<version> <version>`), so master is not disturbed.
 
 ## 1. Build the Java artifacts (Mac Studio)
 
@@ -76,13 +97,30 @@ The `Dockerfile` matches them with `*-exec.jar`, so a version bump does not requ
 
 ### 1c. Read the version
 
-The image tag uses the same version as the Maven artifacts. On master today that is
-`1.1.0-SNAPSHOT`, set by `<version>` in the root `pom.xml`.
+The image tag uses the same version as the Maven artifacts, set by `<version>` in the root
+`pom.xml`. On a release branch or tag that is the release version (for example `1.0.1`). On master it
+is a `-SNAPSHOT` and is **not** a version to release or tag as an image. Build releases from the
+release branch or tag.
 
 ```bash
 VERSION=$(JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
 echo "$VERSION"
 ls agent-hub-app/target/*-exec.jar agent-hub-mcp/target/*-exec.jar   # names should carry $VERSION
+```
+
+**Alternative to a local build:** if the release's jars are already in GitHub Packages, you can
+copy them instead of rebuilding. This uses the `github` server in `~/.m2/settings.xml`, so no token
+appears on the command line. Run it from the worktree at the tag:
+
+```bash
+mkdir -p agent-hub-app/target agent-hub-mcp/target
+for m in app mcp; do
+  JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q -B dependency:copy \
+    -Dartifact=org.dempsay.agenthub:agent-hub-$m:"$VERSION":jar:exec \
+    -DoutputDirectory=agent-hub-$m/target -Dmdep.useBaseVersion=true \
+    -DremoteRepositories=github::::https://maven.pkg.github.com/sdempsay/no-carrier
+done
+shasum -a 256 agent-hub-*/target/*-exec.jar   # record the hashes
 ```
 
 ---
@@ -92,9 +130,13 @@ ls agent-hub-app/target/*-exec.jar agent-hub-mcp/target/*-exec.jar   # names sho
 ### 2a. One-time buildx setup
 
 ```bash
-docker buildx create --name no-carrier-builder --use
+docker buildx create --name no-carrier-builder --driver docker-container --use
 docker buildx inspect --bootstrap
 ```
+
+The `--driver docker-container` matters. The default Docker Desktop builder cannot push a
+multi-platform image. If the builder already exists, skip this and pass
+`--builder no-carrier-builder` in 2c, which leaves your default builder untouched.
 
 ### 2b. Log in to Docker Hub
 
@@ -109,6 +151,7 @@ without the exec jars the `COPY` steps fail.
 
 ```bash
 docker buildx build \
+  --builder no-carrier-builder \
   --platform linux/amd64,linux/arm64 \
   -t sdempsay/no-carrier:"$VERSION" \
   -t sdempsay/no-carrier:latest \
@@ -138,6 +181,27 @@ docker image inspect sdempsay/no-carrier:"$VERSION" --format '{{json .Config.Env
 ```
 
 None of these should show an administrator key, an agent key, or a wake secret.
+
+---
+
+## 3a. GitHub release (optional)
+
+A GitHub release is a convenient place for notes. It is **not required** to install the MCP
+client: the board serves its own MCP jar at `GET /agent-hub-mcp.jar` (no login), and the image
+already contains that jar (see "Installing the MCP client jar on a host" below).
+
+If you do publish a release, create it for a tag that already exists, and do not edit or delete
+earlier releases or tags:
+
+```bash
+gh release create "$VERSION" --verify-tag --title "$VERSION" --generate-notes \
+  --notes "<short summary and the image sdempsay/no-carrier:$VERSION>"
+```
+
+Attaching assets is optional. The 1.0.1 release also carries `agent-hub-mcp.jar` (a renamed copy of
+`agent-hub-mcp/target/agent-hub-mcp-<version>-exec.jar`) and the app jar. `scripts/install-mcp.sh`
+does not use them: it downloads the jar from the board. They only matter if someone sets `MCP_URL`
+to the release asset.
 
 ---
 
@@ -283,27 +347,30 @@ change the `Dockerfile` or the `README.md`.**
 
 ## Installing the MCP client jar on a host (no Docker needed)
 
-`scripts/install-mcp.sh` downloads the MCP client jar and puts it in the host folder that is
-mounted at the `AGENT_HUB_MCP_JAR` location (default `/srv/no-carrier/mcp/agent-hub-mcp.jar`).
-Re-running it upgrades in place: it keeps the old jar as `agent-hub-mcp.jar.prev` and swaps
-the new one in atomically.
-
-It expects each release to have an asset named exactly `agent-hub-mcp.jar` (upload the
-`agent-hub-mcp/target/*-exec.jar` under that name). Set `MCP_URL` to install from somewhere
-else, such as a private location.
-
-Quick install (latest release):
+**The board serves the jar itself.** `GET /agent-hub-mcp.jar` on the board's port returns the
+MCP exec jar (`AGENT_HUB_MCP_JAR`, `/home/agenthub/agent-hub-mcp.jar` in the image). The route
+needs no authentication, because the jar contains no credentials (`ApiRoutes.handleMcpJar`); every
+other API route needs a key. A board with no jar at that path answers 404. This is the primary
+install path, and it always matches the running server's version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh | bash
+curl -fSL -o agent-hub-mcp.jar http://127.0.0.1:18080/agent-hub-mcp.jar
 ```
 
-Safer install (recommended): download, read, then run, pinned to a version and checksum:
+`scripts/install-mcp.sh` adds a checksum check, a jar-format check, an atomic swap and a
+`.prev` rollback copy. It puts the jar in the host folder `MCP_DIR` (default
+`/srv/no-carrier/mcp`, which is the folder meant to be mounted at the `AGENT_HUB_MCP_JAR`
+location). **It downloads from the board:** `<NO_CARRIER_BASE>/agent-hub-mcp.jar`, or
+`http://localhost:8080/agent-hub-mcp.jar` when `NO_CARRIER_BASE` is not set. `MCP_URL` overrides
+the download URL.
+
+Get the script from a checkout of the repository, or from GitHub (the board does not serve it):
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh
 less install-mcp.sh
-NO_CARRIER_VERSION=v1.1.0 MCP_SHA256=<sha256 from the release notes> bash install-mcp.sh
+NO_CARRIER_BASE=http://127.0.0.1:18080 MCP_DIR="$HOME/.local/share/no-carrier" \
+  MCP_SHA256=<expected sha256, optional> bash install-mcp.sh
 ```
 
 Caveats of piping curl into bash:
@@ -311,5 +378,4 @@ Caveats of piping curl into bash:
   commit (replace `master` in the URL) so the script can't change under you.
 - The script is wrapped in `main()`, so a dropped connection can't run half of it.
 - It may call `sudo` to write to `/srv`, so read it before running it on a new host.
-- Publish the jar's sha256 with each release and pass `MCP_SHA256`; the script refuses a
-  mismatch, and refuses any download that isn't a jar.
+- Pass `MCP_SHA256`; the script refuses a mismatch, and refuses any download that isn't a jar.
