@@ -97,4 +97,14 @@ public interface AgentRegistryPort {
      * @since 1.0.0
      */
     ExceptionalResponse<Long> incrementWakeSeq(UUID agentId);
+
+    /**
+     * Replaces an agent's board capability grants. Other fields are kept.
+     *
+     * @param agentId agent metadata id
+     * @param capabilities comma-separated grants, or null for none
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateCapabilities(UUID agentId, String capabilities);
 }

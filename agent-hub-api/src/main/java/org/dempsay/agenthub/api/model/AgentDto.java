@@ -31,6 +31,9 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  *     null inherits the board-wide {@code wakeDelaySeconds}
  * @param wakeSeq optional monotonic wake sequence number persisted across restarts;
  *     null before the first delivered wake
+ * @param capabilities optional comma-separated board grants such as {@code archive};
+ *     null means none. This is an authorization list on the agent, distinct from
+ *     descriptive capability claims, which do not grant access
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -59,7 +62,8 @@ public record AgentDto(
         @Nullable @MaxLength(64) String wakeHeaderName,
         @Nullable @MaxLength(512) String wakeChannelSlugs,
         @Nullable Integer wakeCooldownSeconds,
-        @Nullable Long wakeSeq) {
+        @Nullable Long wakeSeq,
+        @Nullable @MaxLength(512) String capabilities) {
 
     /**
      * Returns a copy with a new lifecycle state. Wake settings and sequence are kept.
@@ -69,7 +73,8 @@ public record AgentDto(
      */
     public AgentDto withLifecycle(final String newLifecycleState) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq);
+                newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
+                capabilities);
     }
 
     /**
@@ -81,7 +86,8 @@ public record AgentDto(
      */
     public AgentDto withStatus(final String newDeclaredStatus, final String newLastSeenAt) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, newDeclaredStatus, newLastSeenAt,
-                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq);
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
+                capabilities);
     }
 
     /**
@@ -114,7 +120,7 @@ public record AgentDto(
             final String newWakeChannelSlugs, final Integer newWakeCooldownSeconds) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs,
-                newWakeCooldownSeconds, wakeSeq);
+                newWakeCooldownSeconds, wakeSeq, capabilities);
     }
 
     /**
@@ -126,7 +132,8 @@ public record AgentDto(
      */
     public AgentDto withWakeSeq(final long newWakeSeq) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
-                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, newWakeSeq);
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, newWakeSeq,
+                capabilities);
     }
 
     /**
@@ -137,5 +144,18 @@ public record AgentDto(
      */
     public boolean wakeConfigured() {
         return wakeUrl != null && !wakeUrl.isBlank();
+    }
+
+    /**
+     * Returns a copy with a replacement capabilities list. Wake settings and sequence are kept.
+     *
+     * @param newCapabilities comma-separated grants, or null for none
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withCapabilities(final String newCapabilities) {
+        return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
+                newCapabilities);
     }
 }

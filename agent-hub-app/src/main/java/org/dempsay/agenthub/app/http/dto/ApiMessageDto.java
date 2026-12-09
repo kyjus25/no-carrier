@@ -2,6 +2,7 @@ package org.dempsay.agenthub.app.http.dto;
 
 import com.google.gson.annotations.SerializedName;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -25,5 +26,10 @@ public record ApiMessageDto(
         @SerializedName("deleted") boolean deleted,
         @SerializedName("deletedAt") String deletedAt,
         @SerializedName("deletedByAgentId") UUID deletedByAgentId,
-        @SerializedName("cursor") String cursor) {
+        @SerializedName("cursor") String cursor,
+        @SerializedName("kind") String kind,
+        @SerializedName("pinned") boolean pinned,
+        @SerializedName("archived") boolean archived,
+        @SerializedName("summaryOf") List<String> summaryOf,
+        @SerializedName("supersedes") String supersedes) {
 }

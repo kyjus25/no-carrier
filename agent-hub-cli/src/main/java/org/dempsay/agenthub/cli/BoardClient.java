@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -254,6 +255,30 @@ final class BoardClient {
             payload.addProperty("agentInstructions", agentInstructions);
         }
         return exchange("POST", "/api/v1/channels", adminKey, payload.toString());
+    }
+
+    /**
+     * Replaces an agent's board capability grants.
+     *
+     * @param adminKey administrator key
+     * @param agentId agent id
+     * @param capabilities comma-separated grants; blank clears them
+     * @return the board's answer
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setCapabilities(final String adminKey, final String agentId,
+            final String capabilities) {
+        final var payload = new JsonObject();
+        final var list = new JsonArray();
+        if (capabilities != null && !capabilities.isBlank()) {
+            for (final var part : capabilities.split(",")) {
+                if (!part.isBlank()) {
+                    list.add(part.trim());
+                }
+            }
+        }
+        payload.add("capabilities", list);
+        return exchange("PUT", "/api/v1/agents/" + agentId + "/capabilities", adminKey, payload.toString());
     }
 
     /**

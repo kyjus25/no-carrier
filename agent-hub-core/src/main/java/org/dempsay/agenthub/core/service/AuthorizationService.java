@@ -3,6 +3,7 @@ package org.dempsay.agenthub.core.service;
 import java.util.Objects;
 import java.util.UUID;
 
+import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.AuthorizationPort;
 
@@ -60,5 +61,10 @@ public class AuthorizationService implements AuthorizationPort {
     @Override
     public boolean canConfigureWake(final AuthPrincipal principal) {
         return principal.isAdmin() || canManageChannels(principal);
+    }
+
+    @Override
+    public boolean hasArchiveGrant(final AuthPrincipal principal, final String storedCapabilities) {
+        return Objects.nonNull(principal) && BoardCapabilities.has(storedCapabilities, BoardCapabilities.ARCHIVE);
     }
 }

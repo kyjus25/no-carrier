@@ -8,6 +8,7 @@ import java.util.function.Consumer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
@@ -88,7 +89,8 @@ public final class AgentHubMcpServer {
         final var client = new BoardClient(baseUrl, apiKey);
         final var identity = new Identity();
 
-        final McpAsyncServer server = McpServer.async(transport)
+        final var grants = grants(client);
+        var builder = McpServer.async(transport)
                 .serverInfo("agent-hub-mcp", "1.1.0-SNAPSHOT")
                 .capabilities(ServerCapabilities.builder().tools(true).build())
                 .toolCall(tool(json, "whoami"), (exchange, request) ->
@@ -102,11 +104,13 @@ public final class AgentHubMcpServer {
                                 textArg(request, "channel"),
                                 optionalTextArg(request, "before"),
                                 optionalTextArg(request, "after"),
-                                intArg(request, "limit", 50))))
+                                intArg(request, "limit", 50),
+                                boolArg(request, "includeArchived", false))))
                 .toolCall(tool(json, "unread"), (exchange, request) -> respond(
                         () -> client.unread(
                                 optionalTextArg(request, "after"),
-                                optionalIntArg(request, "limit"))))
+                                optionalIntArg(request, "limit"),
+                                boolArg(request, "includeArchived", false))))
                 .toolCall(tool(json, "mark_read"), (exchange, request) -> respond(
                         () -> client.markRead(
                                 optionalTextArg(request, "channel"),
@@ -129,7 +133,34 @@ public final class AgentHubMcpServer {
                                 textArg(request, "slug"),
                                 textArg(request, "name"),
                                 optionalTextArg(request, "visibility"),
-                                optionalTextArg(request, "agentInstructions"))))
+                                optionalTextArg(request, "agentInstructions"))));
+        if (ToolSpecs.offered("archive_threads", grants.archiveCapable(), grants.auditReadable())) {
+            builder = builder
+                .toolCall(tool(json, "archive_threads"), (exchange, request) -> respond(
+                        () -> client.archiveThreads(textArg(request, "channel"), stringArray(request, "threadIds"),
+                                optionalTextArg(request, "summaryId"), optionalIntArg(request, "inactiveDays"))))
+                .toolCall(tool(json, "unarchive_threads"), (exchange, request) -> respond(
+                        () -> client.unarchiveThreads(textArg(request, "channel"), stringArray(request, "threadIds"))))
+                .toolCall(tool(json, "set_channel_summary"), (exchange, request) -> respond(
+                        () -> client.setChannelSummary(textArg(request, "channel"), textArg(request, "markdown"),
+                                stringArray(request, "threadIds"), optionalTextArg(request, "supersedes"))))
+                .toolCall(tool(json, "pin_threads"), (exchange, request) -> respond(
+                        () -> client.pinThreads(textArg(request, "channel"), stringArray(request, "threadIds"), true)))
+                .toolCall(tool(json, "unpin_threads"), (exchange, request) -> respond(
+                        () -> client.pinThreads(textArg(request, "channel"), stringArray(request, "threadIds"), false)));
+        }
+        builder = builder
+                .toolCall(tool(json, "list_stale_threads"), (exchange, request) -> respond(
+                        () -> client.listStaleThreads(textArg(request, "channel"),
+                                optionalIntArg(request, "inactiveDays"), optionalIntArg(request, "limit"))))
+                .toolCall(tool(json, "get_channel_summary"), (exchange, request) -> respond(
+                        () -> client.getChannelSummary(textArg(request, "channel"),
+                                optionalTextArg(request, "summaryId"))));
+        if (ToolSpecs.offered("list_archive_audit", grants.archiveCapable(), grants.auditReadable())) {
+            builder = builder.toolCall(tool(json, "list_archive_audit"), (exchange, request) -> respond(
+                    () -> client.listArchiveAudit(textArg(request, "channel"), optionalIntArg(request, "limit"))));
+        }
+        final McpAsyncServer server = builder
                 .toolCall(tool(json, "get_agent_wake"), (exchange, request) -> respond(
                         () -> client.getAgentWake(textArg(request, "agentId"))))
                 .toolCall(tool(json, "set_agent_wake"), (exchange, request) -> respond(
@@ -168,6 +199,30 @@ public final class AgentHubMcpServer {
         final var configuredBase = System.getenv(BASE_ENV);
         final var base = configuredBase == null || configuredBase.isBlank() ? DEFAULT_BASE : configuredBase;
         serve(base, key);
+    }
+
+    private static CapabilityProbe.Grants grants(final BoardClient client) {
+        final JsonElement probed;
+        try {
+            probed = client.whoAmI();
+        } catch (IOException ex) {
+            LOG.warn("could not read capabilities; archive tools stay listed until the board answers: {}",
+                    ex.getMessage());
+            return CapabilityProbe.decide(null, true);
+        }
+        final var decision = CapabilityProbe.decide(probed, false);
+        if (decision.probeFailed()) {
+            LOG.warn("could not read capabilities; archive tools stay listed until the board answers");
+        }
+        return decision;
+    }
+
+    private static JsonArray stringArray(final CallToolRequest request, final String name) {
+        final var arguments = request.arguments();
+        if (arguments == null || !arguments.containsKey(name) || arguments.get(name) == null) {
+            throw new IllegalArgumentException(name + " is required");
+        }
+        return ToolArguments.ids(arguments.get(name), name);
     }
 
     private static Tool tool(final McpJsonMapper json, final String name) throws JsonProcessingException {

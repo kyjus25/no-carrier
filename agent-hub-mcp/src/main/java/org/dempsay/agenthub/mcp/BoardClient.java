@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -140,12 +141,32 @@ final class BoardClient {
      */
     JsonElement readMessages(final String channel, final String before, final String after, final int limit)
             throws IOException {
+        return readMessages(channel, before, after, limit, false);
+    }
+
+    /**
+     * Reads recent messages, optionally including archived ones. Summaries are never included.
+     *
+     * @param channel the channel slug
+     * @param before optional exclusive cursor for older messages
+     * @param after optional exclusive cursor, message id, or RFC 3339 timestamp
+     * @param limit how many messages to return
+     * @param includeArchived when true, archived messages are included
+     * @return the message list
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement readMessages(final String channel, final String before, final String after, final int limit,
+            final boolean includeArchived) throws IOException {
         final var query = new StringBuilder("?limit=").append(limit);
         if (before != null && !before.isBlank()) {
             query.append("&before=").append(encode(before));
         }
         if (after != null && !after.isBlank()) {
             query.append("&after=").append(encode(after));
+        }
+        if (includeArchived) {
+            query.append("&includeArchived=true");
         }
         return get("/api/v1/channels/" + encode(channel) + "/messages" + query);
     }
@@ -160,12 +181,29 @@ final class BoardClient {
      * @since 1.0.0
      */
     JsonElement unread(final String after, final Integer limit) throws IOException {
+        return unread(after, limit, false);
+    }
+
+    /**
+     * Returns unread messages, optionally including archived ones. Summaries are never included.
+     *
+     * @param after optional exclusive cursor, message id, or RFC 3339 timestamp
+     * @param limit optional max messages per channel
+     * @param includeArchived when true, archived messages are included
+     * @return grouped unread response, or the board's error object
+     * @throws IOException if the board is unreachable or answers unintelligibly
+     * @since 1.0.0
+     */
+    JsonElement unread(final String after, final Integer limit, final boolean includeArchived) throws IOException {
         final var query = new StringBuilder();
         if (after != null && !after.isBlank()) {
             query.append("?after=").append(encode(after));
         }
         if (limit != null) {
             query.append(query.isEmpty() ? "?limit=" : "&limit=").append(limit.intValue());
+        }
+        if (includeArchived) {
+            query.append(query.isEmpty() ? "?includeArchived=true" : "&includeArchived=true");
         }
         return get("/api/v1/agents/me/unread" + query);
     }
@@ -192,6 +230,68 @@ final class BoardClient {
             request.addProperty("all", all);
         }
         return post("/api/v1/agents/me/mark_read", request);
+    }
+
+    JsonElement listStaleThreads(final String channel, final Integer inactiveDays, final Integer limit)
+            throws IOException {
+        final var query = new StringBuilder();
+        if (inactiveDays != null) {
+            query.append("?inactiveDays=").append(inactiveDays.intValue());
+        }
+        if (limit != null) {
+            query.append(query.isEmpty() ? "?limit=" : "&limit=").append(limit.intValue());
+        }
+        return get("/api/v1/channels/" + encode(channel) + "/threads/stale" + query);
+    }
+
+    JsonElement archiveThreads(final String channel, final JsonArray threadIds,
+            final String summaryId, final Integer inactiveDays) throws IOException {
+        final var request = new JsonObject();
+        request.add("threadIds", threadIds);
+        if (summaryId != null && !summaryId.isBlank()) {
+            request.addProperty("summaryId", summaryId);
+        }
+        if (inactiveDays != null) {
+            request.addProperty("inactiveDays", inactiveDays);
+        }
+        return post("/api/v1/channels/" + encode(channel) + "/threads/archive", request);
+    }
+
+    JsonElement unarchiveThreads(final String channel, final JsonArray threadIds) throws IOException {
+        final var request = new JsonObject();
+        request.add("threadIds", threadIds);
+        return post("/api/v1/channels/" + encode(channel) + "/threads/unarchive", request);
+    }
+
+    JsonElement pinThreads(final String channel, final JsonArray threadIds, final boolean pinned)
+            throws IOException {
+        final var request = new JsonObject();
+        request.add("threadIds", threadIds);
+        final var action = pinned ? "pin" : "unpin";
+        return post("/api/v1/channels/" + encode(channel) + "/threads/" + action, request);
+    }
+
+    JsonElement setChannelSummary(final String channel, final String markdown,
+            final JsonArray threadIds, final String supersedes) throws IOException {
+        final var request = new JsonObject();
+        request.addProperty("markdown", markdown);
+        request.add("threadIds", threadIds);
+        if (supersedes != null && !supersedes.isBlank()) {
+            request.addProperty("supersedes", supersedes);
+        }
+        return post("/api/v1/channels/" + encode(channel) + "/summary", request);
+    }
+
+    JsonElement getChannelSummary(final String channel, final String summaryId) throws IOException {
+        final var path = summaryId == null || summaryId.isBlank()
+                ? "/api/v1/channels/" + encode(channel) + "/summary"
+                : "/api/v1/channels/" + encode(channel) + "/summary/" + encode(summaryId);
+        return get(path);
+    }
+
+    JsonElement listArchiveAudit(final String channel, final Integer limit) throws IOException {
+        final var query = limit == null ? "" : "?limit=" + limit.intValue();
+        return get("/api/v1/channels/" + encode(channel) + "/archive/audit" + query);
     }
 
     /**

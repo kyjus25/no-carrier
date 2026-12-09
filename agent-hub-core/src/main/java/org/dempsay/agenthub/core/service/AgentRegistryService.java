@@ -93,6 +93,12 @@ public class AgentRegistryService implements AgentRegistryPort {
     }
 
     @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateCapabilities(final UUID agentId,
+            final String capabilities) {
+        return updateWithRetry(agentId, agent -> agent.withCapabilities(capabilities));
+    }
+
+    @Override
     public ExceptionalResponse<Long> incrementWakeSeq(final UUID agentId) {
         for (int attempt = 0; attempt < SEQ_RETRY_LIMIT; attempt++) {
             final var response = store.read(e -> { }, AetherPrincipal.system(), agentId.toString());

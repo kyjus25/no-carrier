@@ -8,13 +8,15 @@
             AgentCredentialDto.class,
             ChannelDto.class,
             MessageDto.class,
-            ReadCursorDto.class
+            ReadCursorDto.class,
+            ArchiveAuditDto.class
         })
 package org.dempsay.agenthub.store.memory;
 
 import org.dempsay.aether.store.gen.AetherStoreProviders;
 import org.dempsay.agenthub.api.model.AgentCredentialDto;
 import org.dempsay.agenthub.api.model.AgentDto;
+import org.dempsay.agenthub.api.model.ArchiveAuditDto;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.api.model.ReadCursorDto;

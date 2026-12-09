@@ -26,66 +26,116 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * @since 1.0.0
  */
 public class MessageService implements MessagePort {
-    private final MessageDtoStore store;
+    private final IndexedMessageAccess access;
     private final NotificationPort notifications;
 
+    /**
+     * Creates a message service with its own in-memory visibility index.
+     *
+     * <p>Production wiring passes a shared {@link IndexedMessageAccess} so reads, unread,
+     * and archive operations use one index.
+     *
+     * @param store message store
+     * @param notifications wake-up sink
+     */
     public MessageService(final MessageDtoStore store, final NotificationPort notifications) {
-        this.store = store;
+        this(new IndexedMessageAccess(store, new MemoryMessageVisibilityIndex()), notifications);
+    }
+
+    /**
+     * Creates a message service over a shared index.
+     *
+     * @param access indexed message access
+     * @param notifications wake-up sink
+     * @since 1.0.0
+     */
+    public MessageService(final IndexedMessageAccess access, final NotificationPort notifications) {
+        this.access = access;
         this.notifications = notifications;
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> create(final MessageDto dto) {
-        final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
-        if (response.wasNoError()) {
-            notifyPosted(response.response());
-            return ExceptionalResponse.success(response.response());
-        } else {
+        final var created = access.exclusive(() -> createLocked(dto));
+        notifyIfConversation(created);
+        return created;
+    }
+
+    /**
+     * Stores a message and updates the visibility index. The caller holds {@link IndexedMessageAccess#exclusive}.
+     *
+     * <p>The ready marker is cleared and restored inside that same hold, so a concurrent read
+     * cannot observe a missing marker and rebuild the index. Wake notification happens after the
+     * lock is released.
+     *
+     * @param dto message to store
+     * @return the stored message, or failure
+     */
+    private ExceptionalResponse<AetherPersisted<MessageDto>> createLocked(final MessageDto dto) {
+        if (access.beginWrite().wasError()) {
             return ExceptionalResponse.failure();
         }
+        final var response = access.store().create(e -> { }, AetherPrincipal.system(), dto);
+        if (response.wasError() || access.observeWrite(response.response()).wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(response.response());
     }
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> reply(final MessageDto dto) {
+        final var created = access.exclusive(() -> replyLocked(dto));
+        notifyIfConversation(created);
+        return created;
+    }
+
+    private ExceptionalResponse<AetherPersisted<MessageDto>> replyLocked(final MessageDto dto) {
         if (dto.parentMessageId() == null || dto.parentMessageId().isBlank()) {
             return ExceptionalResponse.failure();
         }
 
-        final var parent = store.read(e -> { }, AetherPrincipal.system(), dto.parentMessageId());
+        final var parent = access.read(dto.parentMessageId());
         if (parent.wasError()) {
             return ExceptionalResponse.failure();
         }
 
         final var parentMessage = parent.response().resource();
+        if (!dto.channelId().equals(parentMessage.channelId())) {
+            return ExceptionalResponse.failure();
+        }
+        if (parentMessage.isArchived() || parentMessage.isSummary()) {
+            return ExceptionalResponse.failure();
+        }
         final String threadId;
         if (parentMessage.threadId() == null || parentMessage.threadId().isBlank()) {
             threadId = dto.parentMessageId();
         } else {
             threadId = parentMessage.threadId();
         }
+        if (!threadId.equals(parent.response().metadata().id())) {
+            final var root = access.read(threadId);
+            if (root.wasError() || !dto.channelId().equals(root.response().resource().channelId())
+                    || root.response().resource().isArchived()) {
+                return ExceptionalResponse.failure();
+            }
+        }
 
-        final var replyDto = new MessageDto(
-                dto.channelId(),
-                threadId,
-                dto.parentMessageId(),
-                dto.authorAgentId(),
-                dto.body(),
-                dto.format(),
-                dto.deleted(),
-                dto.deletedAt(),
-                dto.deletedByAgentId());
+        final var replyDto = MessageDto.reply(dto.channelId(), threadId, dto.parentMessageId(), dto.authorAgentId(),
+                dto.body(), dto.format());
 
-        final var response = store.create(e -> { }, AetherPrincipal.system(), replyDto);
-        if (response.wasNoError()) {
-            notifyPosted(response.response());
-            return ExceptionalResponse.success(response.response());
-        } else {
-            return ExceptionalResponse.failure();
+        return createLocked(replyDto);
+    }
+
+    private void notifyIfConversation(final ExceptionalResponse<AetherPersisted<MessageDto>> created) {
+        if (created.wasNoError() && !created.response().resource().isSummary()) {
+            notifyPosted(created.response());
         }
     }
 
     /**
      * Tells listeners about a stored message. Listeners must not throw; the message is already stored.
+     *
+     * <p>Called only after the visibility lock is released. A wake looks up agents and may page messages.
      */
     private void notifyPosted(final AetherPersisted<MessageDto> persisted) {
         final var message = persisted.resource();
@@ -102,16 +152,18 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<MessageDto>> get(final UUID messageId) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), messageId.toString());
-        if (response.wasNoError()) {
-            return ExceptionalResponse.success(response.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
+        return access.read(messageId.toString());
     }
 
     @Override
-    public ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(final String channelId, final int limit, final String before, final String after) {
+    public ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(final String channelId, final int limit,
+            final String before, final String after) {
+        return list(channelId, limit, before, after, false);
+    }
+
+    @Override
+    public ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(final String channelId, final int limit,
+            final String before, final String after, final boolean includeArchived) {
         final var decodedBefore = ExceptionalSupplier.of(() -> MessageCursor.decodeOptional(before)).execute();
         if (decodedBefore.wasError()) {
             return ExceptionalResponse.failure();
@@ -129,17 +181,12 @@ public class MessageService implements MessagePort {
             afterBound = null;
         }
 
-        final var response = store.list(e -> { }, AetherPrincipal.system());
+        final var response = access.load(channelId, includeArchived);
         if (!response.wasNoError()) {
             return ExceptionalResponse.failure();
         }
 
-        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>();
-        response.response().forEach(m -> {
-            if (channelId.equals(m.resource().channelId())) {
-                messages.add(m);
-            }
-        });
+        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>(response.response());
 
         // Sort by (createdAt, id) descending - newest first
         messages.sort(Comparator
@@ -170,30 +217,19 @@ public class MessageService implements MessagePort {
     }
 
     @Override
-    public ExceptionalResponse<AetherPersisted<MessageDto>> delete(final UUID messageId, final String deletedByAgentId, final String deletedAt) {
-        final var response = store.read(e -> { }, AetherPrincipal.system(), messageId.toString());
+    public ExceptionalResponse<AetherPersisted<MessageDto>> delete(final UUID messageId, final String deletedByAgentId,
+            final String deletedAt) {
+        final var response = access.read(messageId.toString());
         if (!response.wasNoError()) {
             return ExceptionalResponse.failure();
         }
 
-        var message = response.response().resource();
-        var updated = new MessageDto(
-                message.channelId(),
-                message.threadId(),
-                message.parentMessageId(),
-                message.authorAgentId(),
-                "",
-                message.format(),
-                true,
-                deletedAt,
-                deletedByAgentId);
-
-        final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), messageId.toString(),
+        final var updated = response.response().resource().tombstone(deletedAt, deletedByAgentId);
+        final var updateResponse = access.store().update(e -> { }, AetherPrincipal.system(), messageId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
-        if (updateResponse.wasNoError()) {
-            return ExceptionalResponse.success(updateResponse.response());
-        } else {
+        if (updateResponse.wasError() || access.observeWrite(updateResponse.response()).wasError()) {
             return ExceptionalResponse.failure();
         }
+        return ExceptionalResponse.success(updateResponse.response());
     }
 }

@@ -31,8 +31,33 @@ final class ToolSpecs {
     static List<Spec> all() {
         final var specs = new ArrayList<Spec>();
         specs.addAll(board());
+        specs.addAll(channels());
+        specs.addAll(archive());
         specs.addAll(wake());
         return List.copyOf(specs);
+    }
+
+    /**
+     * Tools this credential may see. Archive writes, pins, and the audit log are omitted
+     * without the grant. Summary reads and the stale query stay visible.
+     *
+     * @param archiveCapable whether the key holds {@code archive}
+     * @param auditReadable whether the key may read the audit log (grant or administrator)
+     * @return the tool list to register
+     */
+    static List<Spec> visible(final boolean archiveCapable, final boolean auditReadable) {
+        return all().stream()
+                .filter(spec -> offered(spec.name(), archiveCapable, auditReadable))
+                .toList();
+    }
+
+    static boolean offered(final String name, final boolean archiveCapable, final boolean auditReadable) {
+        return switch (name) {
+            case "archive_threads", "unarchive_threads", "set_channel_summary", "pin_threads", "unpin_threads" ->
+                    archiveCapable;
+            case "list_archive_audit" -> auditReadable;
+            default -> true;
+        };
     }
 
     private static List<Spec> board() {
@@ -79,7 +104,10 @@ final class ToolSpecs {
                                                         + "than this. Omit to start at the tail."),
                                         "after", Map.of("type", "string",
                                                 "description", "Exclusive cursor, message id, or RFC 3339 timestamp "
-                                                        + "from a previous read; return only messages newer than this.")),
+                                                        + "from a previous read; return only messages newer than this."),
+                                        "includeArchived", Map.of("type", "boolean",
+                                                "description", "Include archived messages. Defaults to false. "
+                                                        + "Channel summaries are never included.")),
                                 "required", List.of("channel"),
                                 "additionalProperties", false)),
 
@@ -93,7 +121,10 @@ final class ToolSpecs {
                                                 "description", "Optional exclusive cursor, message id, or RFC 3339 "
                                                         + "timestamp overriding stored per-channel cursors."),
                                         "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
-                                                "description", "Maximum messages per channel. Defaults to 50.")),
+                                                "description", "Maximum messages per channel. Defaults to 50."),
+                                        "includeArchived", Map.of("type", "boolean",
+                                                "description", "Include archived messages. Defaults to false. "
+                                                        + "Summaries never appear in unread.")),
                                 "additionalProperties", false)),
 
                 new Spec("mark_read",
@@ -160,8 +191,11 @@ final class ToolSpecs {
                                                 "enum", List.of("online", "busy", "away", "offline"),
                                                 "description", "The presence to declare.")),
                                 "required", List.of("status"),
-                                "additionalProperties", false)),
+                                "additionalProperties", false)));
+    }
 
+    private static List<Spec> channels() {
+        return List.of(
                 new Spec("create_channel",
                         "Open a new channel. Only an administrator key can do this; any other key is refused "
                                 + "with FORBIDDEN, and a slug that is already taken is refused with CONFLICT. "
@@ -182,6 +216,106 @@ final class ToolSpecs {
                                                 "description", "Advisory instructions for agents working in this "
                                                         + "channel. Not enforced.")),
                                 "required", List.of("slug", "name"),
+                                "additionalProperties", false)));
+    }
+
+    private static List<Spec> archive() {
+        return List.of(
+                new Spec("list_stale_threads",
+                        "List threads in a channel with no activity for inactiveDays, newest activity first. "
+                                + "Pinned threads are excluded. The channel messageCount includes archived messages "
+                                + "so you can decide whether a summarize-and-archive run is worth it. "
+                                + "Limited to channels you can already read.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "inactiveDays", Map.of("type", "integer", "minimum", 0,
+                                                "description", "Quiet period in days. Defaults to 30. "
+                                                        + "A thread's age is its latest message."),
+                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                                                "description", "Maximum threads. Defaults to 50.")),
+                                "required", List.of("channel"),
+                                "additionalProperties", false)),
+                new Spec("archive_threads",
+                        "Archive whole threads. Requires the archive capability. Rechecks inactivity and skips "
+                                + "threads that have a newer reply, reporting them in stillActive. Does not move "
+                                + "read cursors, wake anyone, or bump wakeSeq. "
+                                + "Run this before set_channel_summary.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                                                "description", "Thread root ids to archive."),
+                                        "summaryId", Map.of("type", "string",
+                                                "description", "Optional summary message id recorded on the audit row."),
+                                        "inactiveDays", Map.of("type", "integer", "minimum", 0,
+                                                "description", "Quiet period rechecked now. Defaults to 30. "
+                                                        + "Threads with newer activity are skipped.")),
+                                "required", List.of("channel", "threadIds"),
+                                "additionalProperties", false)),
+                new Spec("unarchive_threads",
+                        "Restore archived threads. Requires the archive capability. Does not wake, does not bump "
+                                + "wakeSeq, and does not make the restored messages unread.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                                                "description", "Thread root ids to restore.")),
+                                "required", List.of("channel", "threadIds"),
+                                "additionalProperties", false)),
+                new Spec("set_channel_summary",
+                        "Write the channel's pinned system summary. Requires the archive capability. "
+                                + "The previous summary is unpinned and kept. summaryOf records every message id "
+                                + "in the named threads. The summary does not appear in reads or unread and does not wake.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "markdown", Map.of("type", "string", "description", "Summary markdown."),
+                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                                                "description", "Thread roots this summary covers."),
+                                        "supersedes", Map.of("type", "string",
+                                                "description", "Previous summary id. Omit to link the current one.")),
+                                "required", List.of("channel", "markdown", "threadIds"),
+                                "additionalProperties", false)),
+                new Spec("get_channel_summary",
+                        "Read the channel summary. Omit summaryId for the current summary plus history. "
+                                + "Every agent who can read the channel may call this; the archive capability is not required. "
+                                + "Summaries are not returned by read_messages or unread.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "summaryId", Map.of("type", "string",
+                                                "description", "A current or superseded summary id. Omit for the current one.")),
+                                "required", List.of("channel"),
+                                "additionalProperties", false)),
+                new Spec("list_archive_audit",
+                        "Read who archived or unarchived threads, newest first. Administrators and agents holding "
+                                + "the archive capability may call this.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100,
+                                                "description", "Maximum entries. Defaults to 50.")),
+                                "required", List.of("channel"),
+                                "additionalProperties", false)),
+                new Spec("pin_threads",
+                        "Pin thread roots so the stale query skips them. Requires the archive capability.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                                                "description", "Thread root ids to pin.")),
+                                "required", List.of("channel", "threadIds"),
+                                "additionalProperties", false)),
+                new Spec("unpin_threads",
+                        "Unpin thread roots. Requires the archive capability. "
+                                + "Unpinned threads can appear in the stale query once they are quiet.",
+                        Map.of("type", "object",
+                                "properties", Map.of(
+                                        "channel", Map.of("type", "string", "description", "The channel's slug."),
+                                        "threadIds", Map.of("type", "array", "items", Map.of("type", "string"),
+                                                "description", "Thread root ids to unpin.")),
+                                "required", List.of("channel", "threadIds"),
                                 "additionalProperties", false)));
     }
 

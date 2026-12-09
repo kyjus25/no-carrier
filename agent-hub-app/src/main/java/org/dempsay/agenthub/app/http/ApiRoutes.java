@@ -22,7 +22,9 @@ import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.MessageDto;
 import org.dempsay.agenthub.app.ChannelWakeups;
 import org.dempsay.agenthub.app.WakePinger;
+import org.dempsay.agenthub.core.BoardCapabilities;
 import org.dempsay.agenthub.core.HubDefaults;
+import org.dempsay.agenthub.core.IdList;
 import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
@@ -129,6 +131,7 @@ public final class ApiRoutes {
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        new ArchiveRoutes(http, services, maxMessageSize).register();
     }
 
     /**
@@ -240,7 +243,13 @@ public final class ApiRoutes {
             return;
         }
         final var after = param(context, "after");
-        final var result = services.readCursors().unread(principal, after, limit);
+        final var includeArchived = optionalBool(context, "includeArchived");
+        if (includeArchived == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "includeArchived", "includeArchived must be true or false")));
+            return;
+        }
+        final var result = services.readCursors().unread(principal, after, limit, includeArchived.booleanValue());
         if (result.wasError()) {
             if (!isBlank(after)) {
                 validationFailed(context, List.of(new ErrorResponse.Violation(
@@ -377,6 +386,7 @@ public final class ApiRoutes {
                 isBlank(request.declaredStatus()) ? "offline" : request.declaredStatus(),
                 null,
                 "active",
+                null,
                 null,
                 null,
                 null,
@@ -813,6 +823,12 @@ public final class ApiRoutes {
         final var channelId = channel.metadata().id();
         final String before = param(context, "before");
         final String after = param(context, "after");
+        final var includeArchived = optionalBool(context, "includeArchived");
+        if (includeArchived == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "includeArchived", "includeArchived must be true or false")));
+            return;
+        }
         if (!isBlank(before)) {
             final var parsedBefore = ExceptionalSupplier.of(() -> MessageCursor.decodeOptional(before)).execute();
             if (parsedBefore.wasError()) {
@@ -839,7 +855,7 @@ public final class ApiRoutes {
         }
         final var epoch = wakeups.epoch(channelId);
 
-        var batch = listMessages(channelId, limit, before, after);
+        var batch = listMessages(channelId, limit, before, after, includeArchived.booleanValue());
         if (batch == null) {
             serverError(context, "Failed to list messages");
             return;
@@ -859,7 +875,7 @@ public final class ApiRoutes {
                         }
                     })
                     .execute();
-            batch = listMessages(channelId, limit, before, after);
+            batch = listMessages(channelId, limit, before, after, includeArchived.booleanValue());
             if (batch == null) {
                 serverError(context, "Failed to list messages");
                 return;
@@ -870,8 +886,8 @@ public final class ApiRoutes {
     }
 
     private List<AetherPersisted<MessageDto>> listMessages(final String channelId, final int limit,
-            final String before, final String after) {
-        final var result = services.messages().list(channelId, limit, before, after);
+            final String before, final String after, final boolean includeArchived) {
+        final var result = services.messages().list(channelId, limit, before, after, includeArchived);
         return result.wasError() ? null : result.response();
     }
 
@@ -913,9 +929,19 @@ public final class ApiRoutes {
                     List.of(new ErrorResponse.Violation("parentMessageId", "parentMessageId must be a UUID")));
             return;
         }
+        if (parent != null) {
+            final var refusal = services.archive().replyRefusal(channel.metadata().id(), parent);
+            if (refusal != null) {
+                sendError(context, 409, "ARCHIVED_THREAD", refusal);
+                return;
+            }
+        }
 
-        final var dto = new MessageDto(channel.metadata().id(), null, parent, principal.agentId().toString(),
-                request.body(), format, false, null, null);
+        final var author = principal.agentId().toString();
+        final var channelId = channel.metadata().id();
+        final var dto = parent == null
+                ? MessageDto.post(channelId, author, request.body(), format)
+                : MessageDto.reply(channelId, parent, parent, author, request.body(), format);
         final var result = parent == null ? services.messages().create(dto) : services.messages().reply(dto);
         if (result.wasError()) {
             serverError(context, parent == null ? "Failed to create message" : "Failed to create reply");
@@ -1005,6 +1031,24 @@ public final class ApiRoutes {
         return null;
     }
 
+    /**
+     * Parses an optional boolean query parameter. Absent means false. A present value that is
+     * neither true nor false yields null so the caller can return 422.
+     */
+    private static Boolean optionalBool(final HttpAdapter.RequestContext context, final String name) {
+        final var value = param(context, name);
+        if (value == null) {
+            return Boolean.FALSE;
+        }
+        if ("true".equalsIgnoreCase(value)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
     private static int intParam(final HttpAdapter.RequestContext context, final String name, final int fallback) {
         final var value = param(context, name);
         if (value == null) {
@@ -1077,7 +1121,8 @@ public final class ApiRoutes {
                 agent.lastSeenAt(),
                 agent.lifecycleState(),
                 metadata.createdAt().toString(),
-                metadata.updatedAt().toString());
+                metadata.updatedAt().toString(),
+                BoardCapabilities.parse(agent.capabilities()));
     }
 
     private static ApiChannelDto toApiChannel(final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> persisted) {
@@ -1113,7 +1158,12 @@ public final class ApiRoutes {
                 Boolean.TRUE.equals(message.deleted()),
                 message.deletedAt(),
                 message.deletedByAgentId() == null ? null : UUID.fromString(message.deletedByAgentId()),
-                MessageCursor.of(metadata.createdAt(), metadata.id()).encode());
+                MessageCursor.of(metadata.createdAt(), metadata.id()).encode(),
+                message.messageKind(),
+                message.isPinned(),
+                message.isArchived(),
+                message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
+                message.supersedes());
     }
 
     private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {

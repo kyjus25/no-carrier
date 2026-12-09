@@ -50,6 +50,21 @@ public interface MessagePort {
     ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(String channelId, int limit, String before, String after);
 
     /**
+     * Lists messages in a channel. Archived messages are omitted unless {@code includeArchived} is true.
+     * Channel summaries are never included; they are read through the summary operations.
+     *
+     * @param channelId channel metadata id
+     * @param limit max number of messages (default 50, max 100)
+     * @param before cursor for older messages (exclusive)
+     * @param after cursor for newer messages (exclusive)
+     * @param includeArchived when true, archived messages are included and still carry {@code archived}
+     * @return list of messages with metadata ordered by (createdAt, id) descending
+     * @since 1.0.0
+     */
+    ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(String channelId, int limit, String before,
+            String after, boolean includeArchived);
+
+    /**
      * Soft-delete a message (tombstone).
      *
      * @param messageId message metadata id

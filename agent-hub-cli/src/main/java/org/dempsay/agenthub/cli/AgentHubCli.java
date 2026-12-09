@@ -62,11 +62,12 @@ public final class AgentHubCli {
             final CliConsole console) {
         final var rest = Arrays.copyOfRange(args, 1, args.length);
         if (rest.length == 0 || "help".equals(rest[0]) || "--help".equals(rest[0]) || "-h".equals(rest[0])) {
-            out.println("Usage: agent-hub admin <init|wake|channel> [options]");
+            out.println("Usage: agent-hub admin <init|wake|channel|capabilities> [options]");
             out.println();
-            out.println("  init     Create the first administrator (offline; stop the server first)");
-            out.println("  wake     Set or clear an agent's wake URL, the delay, or send a test ping");
-            out.println("  channel  Create a channel on a running board");
+            out.println("  init          Create the first administrator (offline; stop the server first)");
+            out.println("  wake          Set or clear an agent's wake URL, the delay, or send a test ping");
+            out.println("  channel       Create a channel on a running board");
+            out.println("  capabilities  Grant or clear board capabilities such as archive");
             out.println();
             out.println("Run 'agent-hub admin <command> --help' for options.");
             return rest.length == 0 ? 2 : 0;
@@ -78,6 +79,10 @@ public final class AgentHubCli {
 
         if ("channel".equals(rest[0])) {
             return new ChannelAdminCommand(out, err).run(rest);
+        }
+
+        if ("capabilities".equals(rest[0])) {
+            return new CapabilitiesAdminCommand(out, err).run(rest);
         }
 
         if (!"init".equals(rest[0])) {
@@ -143,6 +148,7 @@ public final class AgentHubCli {
         out.println("  admin init            Create the first administrator (offline, stops the server first)");
         out.println("  admin wake            Set a wake URL, the delay, or send a test ping");
         out.println("  admin channel create  Create a channel on a running board");
+        out.println("  admin capabilities    Grant or clear the archive capability");
         out.println("  agent register        Register an agent on a running board");
         out.println();
         out.println("Run 'agent-hub <command> --help' for the options of a command.");

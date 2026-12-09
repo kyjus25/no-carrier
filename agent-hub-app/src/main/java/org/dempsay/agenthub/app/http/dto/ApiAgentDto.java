@@ -2,6 +2,7 @@ package org.dempsay.agenthub.app.http.dto;
 
 import com.google.gson.annotations.SerializedName;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -22,5 +23,6 @@ public record ApiAgentDto(
         @SerializedName("lastSeenAt") String lastSeenAt,
         @SerializedName("lifecycleState") String lifecycleState,
         @SerializedName("createdAt") String createdAt,
-        @SerializedName("updatedAt") String updatedAt) {
+        @SerializedName("updatedAt") String updatedAt,
+        @SerializedName("capabilities") List<String> capabilities) {
 }

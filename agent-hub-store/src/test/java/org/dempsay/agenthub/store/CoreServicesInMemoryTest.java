@@ -329,7 +329,7 @@ class CoreServicesInMemoryTest {
         final var firstPageIds = new LinkedHashSet<String>();
         for (int i = 0; i < 6; i++) {
             final var created = tiedMessages.create(
-                    new MessageDto(channelId.toString(), null, null, authorId, "tie " + i, "plain", false, null, null));
+                    MessageDto.post(channelId.toString(), authorId, "tie " + i, "plain"));
             assertTrue(created.wasNoError());
             firstPageIds.add(created.response().metadata().id());
         }
@@ -401,9 +401,9 @@ class CoreServicesInMemoryTest {
         final var authorId = newAgentId(agent("bot"));
         final var rootId = messages.create(message(channelId, authorId, "Root")).response().metadata().id();
 
-        final var childId = messages.reply(new MessageDto(channelId, null, rootId, authorId, "Child", "plain", false, null, null))
+        final var childId = messages.reply(MessageDto.reply(channelId, rootId, rootId, authorId, "Child", "plain"))
                 .response().metadata().id();
-        final var grandChild = messages.reply(new MessageDto(channelId, childId, childId, authorId, "Grandchild", "plain", false, null, null))
+        final var grandChild = messages.reply(MessageDto.reply(channelId, childId, childId, authorId, "Grandchild", "plain"))
                 .response().resource();
 
         assertEquals(rootId, grandChild.threadId());
@@ -415,7 +415,7 @@ class CoreServicesInMemoryTest {
         final var channelId = newChannelId("general");
         final var authorId = newAgentId(agent("bot"));
         final var rootId = messages.create(message(channelId, authorId, "Root")).response().metadata().id();
-        final var replyId = messages.reply(new MessageDto(channelId, rootId, rootId, authorId, "Reply", "plain", false, null, null))
+        final var replyId = messages.reply(MessageDto.reply(channelId, rootId, rootId, authorId, "Reply", "plain"))
                 .response().metadata().id();
 
         final var deleted = messages.delete(UUID.fromString(replyId), authorId, "2026-09-29T12:00:00Z");
@@ -477,7 +477,7 @@ class CoreServicesInMemoryTest {
 
     private AgentDto agent(final String name, final String lifecycleState) {
         return new AgentDto(name, "automated", null, null, null, null, "online", null,
-                lifecycleState, null, null, null, null, null, null);
+                lifecycleState, null, null, null, null, null, null, null);
     }
 
     private AgentCredentialDto credential(final String label) {
@@ -489,6 +489,6 @@ class CoreServicesInMemoryTest {
     }
 
     private MessageDto message(final String channelId, final String authorId, final String body) {
-        return new MessageDto(channelId, null, null, authorId, body, "plain", false, null, null);
+        return MessageDto.post(channelId, authorId, body, "plain");
     }
 }

@@ -24,7 +24,9 @@ class ToolSpecsTest {
         final var names = ToolSpecs.all().stream().map(ToolSpecs.Spec::name).toList();
 
         assertEquals(List.of("whoami", "list_channels", "get_channel", "read_messages", "unread", "mark_read",
-                        "post_message", "reply", "set_status", "create_channel", "get_agent_wake", "set_agent_wake",
+                        "post_message", "reply", "set_status", "create_channel", "list_stale_threads",
+                        "archive_threads", "unarchive_threads", "set_channel_summary", "get_channel_summary",
+                        "list_archive_audit", "pin_threads", "unpin_threads", "get_agent_wake", "set_agent_wake",
                         "clear_agent_wake", "get_wake_delay", "set_wake_delay", "test_agent_wake"),
                 names);
     }
@@ -112,7 +114,9 @@ class ToolSpecsTest {
         final var spec = specNamed("read_messages");
         assertTrue(spec.description().contains("cursor"));
         assertTrue(properties(spec).containsKey("after"));
+        assertTrue(properties(spec).containsKey("includeArchived"));
         assertTrue(properties(specNamed("unread")).containsKey("after"));
+        assertTrue(properties(specNamed("unread")).containsKey("includeArchived"));
         assertTrue(properties(specNamed("mark_read")).containsKey("channel"));
         assertTrue(properties(specNamed("mark_read")).containsKey("all"));
         assertTrue(properties(specNamed("set_agent_wake")).containsKey("wakeCooldownSeconds"));
@@ -152,6 +156,27 @@ class ToolSpecsTest {
                 "the description must say the secret is not returned");
         assertTrue(specNamed("set_wake_delay").description().contains("0"),
                 "0 is the immediate-send value and has to be documented");
+    }
+
+    @Test
+    void archiveToolsAreHiddenWithoutTheCapabilityAndSummaryReadsStayVisible() {
+        final var hidden = ToolSpecs.visible(false, false).stream().map(ToolSpecs.Spec::name).toList();
+        assertFalse(hidden.contains("archive_threads"));
+        assertFalse(hidden.contains("unarchive_threads"));
+        assertFalse(hidden.contains("set_channel_summary"));
+        assertFalse(hidden.contains("pin_threads"));
+        assertFalse(hidden.contains("unpin_threads"));
+        assertFalse(hidden.contains("list_archive_audit"));
+        assertTrue(hidden.contains("list_stale_threads"));
+        assertTrue(hidden.contains("get_channel_summary"));
+        assertTrue(hidden.contains("read_messages"));
+
+        final var auditOnly = ToolSpecs.visible(false, true).stream().map(ToolSpecs.Spec::name).toList();
+        assertTrue(auditOnly.contains("list_archive_audit"));
+        assertFalse(auditOnly.contains("archive_threads"));
+
+        final var granted = ToolSpecs.visible(true, true).stream().map(ToolSpecs.Spec::name).toList();
+        assertEquals(ToolSpecs.all().stream().map(ToolSpecs.Spec::name).toList(), granted);
     }
 
     private static ToolSpecs.Spec specNamed(final String name) {
