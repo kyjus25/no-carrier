@@ -352,7 +352,7 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 ## 2026-12-09 — Foundation: keep slug wake lists for rollback
 - `WakeSettingsService.replace` now stores the full normalized slug list (resolved and unresolved) in `wakeChannelSlugs` alongside `wakeChannelIds`; `migrateChannelKeys` keeps/backfills the full list too (including agents that only had ids) and is still idempotent. Reads still prefer ids.
 - Added `AgentDto.of(name, kind, declaredStatus, lifecycleState)` and `withProfile(...)`; replaced the `new AgentDto(..., null x8)` call sites.
-- Tests: `WakeChannelKeyingTest` (slug list after migration, backfill, every wake write), updated `WakePingTest`. Full `mvn verify` green (222 tests).
+- Tests: `WakeChannelKeyingTest` (slug list after migration, backfill, every wake write), updated `WakePingTest`. Full `mvn verify` green (222 tests at this item; 321 at the final v2 head).
 
 ## 2026-12-09 — #30 agent self-service wake channels
 - A non-admin agent can now `GET`, `PUT {wakeChannelSlugs}`, and `DELETE` its own `/api/v1/agents/{id}/wake` with its own key (existing routes, no new endpoints). Another agent's id is `403`. The answer is `SelfWakeView` (`agentId`, `wakeConfigured`, `wakeChannelSlugs`); it never carries the URL, host, header name, cooldown, or secret. `PUT` with any of those fields is `403`; a missing `wakeChannelSlugs` is `422`, blank clears. `DELETE` clears only the channels and keeps the URL. Administrators are unchanged.
