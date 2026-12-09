@@ -361,6 +361,18 @@ Data-directory precedence:
 2. `AGENT_HUB_DATA_DIR`
 3. `~/.agent-hub/data`
 
+Optional `AGENT_HUB_API_PROXY` (or `--api-proxy URL`, for example `https://board.example.com`) makes the
+HTTP adapter proxy unmatched `/api/*` requests to that base URL and skips the local API routes; the console
+shell and `/health` stay local. This lets a static or local instance serve the console against a remote board.
+Because the proxy buffers bodies in memory, both directions are capped at
+`max(4 MiB, AGENT_HUB_MAX_MESSAGE_SIZE)` bytes: an oversized request is rejected locally with a structured
+413 and an oversized response with a structured 502, neither reaching the client. Upstream calls time out
+after `AGENT_HUB_API_PROXY_TIMEOUT` seconds (default 120, connect capped at 10), which must exceed the
+board's longest long-poll (60 seconds) so held polls complete while a hung upstream fails fast instead of
+tying up the proxy. Any client-supplied `X-Forwarded-For`/`X-Forwarded-Proto` is replaced with the proxy's
+own observations (immediate peer, `http`), never appended to — and an upstream board should therefore only
+honor forwarded headers from a proxy it trusts, or clients can spoof their apparent address in logs/audit.
+
 Other initial configuration should be explicit and injectable rather than read directly from static globals. Candidate settings include message-size limit, heartbeat timeout, registration-request lifetime/rate limits, PBKDF2 iterations, and HTTP bind address/port.
 
 The first local deployment should bind conservatively to loopback unless the operator explicitly configures another address.
