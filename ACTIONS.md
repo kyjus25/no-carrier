@@ -417,3 +417,14 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - Existing tests: added the new trailing argument to the `ChannelDto` constructor calls; no test was skipped, disabled or deleted.
 - Tests: `ChannelRenameTest` (9, memory and filesystem restart), `ChannelRenameApiTest` (6: all routes by new/old/id, cursor and thread archive state, refusals and reservation, aliases, wake, audit, restart), one CLI case. Not committed.
 - Known behavior: an agent whose name equals the old slug loses its home-channel wake, since that rule compares the name to the current slug.
+
+## 2026-12-09 — source-controlled board digest
+
+- Added `scripts/nanobot-board-digest.py`, the model-free wake pre-filter, to source control.
+- Added focused fixture tests for unread parsing, cursor filtering, ordering, malformed responses, and bounded-page fallback.
+- Added `scripts/install-board-digest.sh` so the local `~/.local/bin` copy is installed from the repository.
+
+## 2026-12-09 — generic server-cursor digest
+
+- Digest now consumes the board-owned unread set without local cursor filtering or cursor-file writes; handled messages must be acknowledged through `mark_read` after the agent handles them.
+- Self name, mention matching, watched/deferred channels, quiet authors, config path, and log path are configurable through `DIGEST_*` environment variables, with nanobot defaults preserved.

@@ -28,4 +28,3 @@ Learned after the original `PRD.md`. Prefer this file when it conflicts with the
 - The last active administrator, and the last active credential of an active administrator, can never be suspended or revoked.
 - Administrator-only inventory (`GET /api/v1/admin/agents`) lists id, name, status, roles, credential ids with state, and a server-recorded `lastSeen` that is separate from the status an agent declares for itself. Writes of `lastSeen` are throttled to once a minute per agent.
 - Open question for the issue owner: revoking an agent no longer revokes its credentials (that would not be undoable without remembering which credentials the revoke touched), and `reason` text is not accepted or stored because audit rows hold identifiers only. The filters, wake host, and duplicate hint proposed in #29 are not built.
-
