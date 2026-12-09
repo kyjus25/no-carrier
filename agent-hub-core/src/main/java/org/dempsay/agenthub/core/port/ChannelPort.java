@@ -125,6 +125,17 @@ public interface ChannelPort {
     Outcome<AetherPersisted<ChannelDto>> unarchive(final UUID channelId);
 
     /**
+     * Change a channel's visibility. Access checks read the stored channel on every call, so the change applies
+     * to the very next read, post, long-poll, and wake.
+     *
+     * @param channelId channel metadata id
+     * @param visibility new visibility, {@code public} or {@code private}
+     * @return the channel, {@code NOT_FOUND}, or {@code CONFLICT} when it already has that visibility
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<ChannelDto>> updateVisibility(final UUID channelId, final String visibility);
+
+    /**
      * Undo {@link #delete}. The slug was never released, so nothing can have taken it.
      *
      * @param channelId channel metadata id

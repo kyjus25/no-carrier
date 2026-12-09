@@ -8,8 +8,8 @@ import java.util.Objects;
 import com.google.gson.JsonObject;
 
 /**
- * Creates, lists, archives, deletes, and restores channels on a running board. Archive and delete are soft and
- * undoable, and a channel's slug is never freed.
+ * Creates, lists, archives, deletes, restores, and changes the visibility of channels on a running board. Archive
+ * and delete are soft and undoable, and a channel's slug is never freed.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -36,7 +36,8 @@ final class ChannelAdminCommand {
             usage(args.length < 2);
             return args.length < 2 ? 2 : 0;
         }
-        if (!"create".equals(args[1]) && !"list".equals(args[1]) && !CHANGES.contains(args[1])) {
+        if (!"create".equals(args[1]) && !"list".equals(args[1]) && !"visibility".equals(args[1])
+                && !CHANGES.contains(args[1])) {
             err.println("agent-hub: unknown channel command '" + args[1] + "'");
             usage(true);
             return 2;
@@ -48,7 +49,44 @@ final class ChannelAdminCommand {
         if ("create".equals(args[1])) {
             return create(args);
         }
+        if ("visibility".equals(args[1])) {
+            return visibility(args);
+        }
         return "list".equals(args[1]) ? list(args) : change(args);
+    }
+
+    private int visibility(final String[] args) {
+        final var channel = option(args, "--channel");
+        if (Objects.isNull(channel) || channel.isBlank()) {
+            err.println("agent-hub: --channel is required");
+            return 2;
+        }
+        final var visibility = option(args, "--visibility");
+        if (!"public".equals(visibility) && !"private".equals(visibility)) {
+            err.println("agent-hub: --visibility must be public or private");
+            return 2;
+        }
+        final var key = adminKey(args);
+        if (Objects.isNull(key)) {
+            return 2;
+        }
+        final var answer = new BoardClient(base(args)).setChannelVisibility(key, channel.trim(), visibility,
+                List.of(args).contains("--confirm"));
+        if (answer.wasError()) {
+            err.println("agent-hub: could not reach the board");
+            return 1;
+        }
+        if (answer.response().status() >= 400) {
+            err.println("agent-hub: " + BoardClient.describe(answer.response()));
+            return 1;
+        }
+        final var body = answer.response().body();
+        out.println("Channel '" + body.getAsJsonObject("channel").get("slug").getAsString() + "' is now "
+                + visibility);
+        if (body.has("notice")) {
+            out.println(body.get("notice").getAsString());
+        }
+        return 0;
     }
 
     private int change(final String[] args) {
@@ -158,17 +196,21 @@ final class ChannelAdminCommand {
         stream.println("Usage: agent-hub admin channel create --slug SLUG --name NAME [options]");
         stream.println("       agent-hub admin channel archive|unarchive|delete|restore --channel ID_OR_SLUG");
         stream.println("       agent-hub admin channel list [--include-archived]");
+        stream.println("       agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private "
+                + "[--confirm]");
         stream.println();
         stream.println("Creates, lists, or changes a channel on a running board. Requires administrator credentials.");
         stream.println("Archive makes a channel read-only and hides it from default lists; delete freezes and hides");
         stream.println("it.");
         stream.println("Both are undoable (unarchive, restore) and a channel's slug is never freed for reuse.");
         stream.println();
-        stream.println("  --channel ID_OR_SLUG  channel to archive, unarchive, delete, or restore");
+        stream.println("  --channel ID_OR_SLUG  channel to archive, unarchive, delete, restore, or change");
+        stream.println("  --confirm             visibility: required to make a private channel public, because its");
+        stream.println("                        existing history becomes readable by every active agent");
         stream.println("  --include-archived    list: also show archived channels");
         stream.println("  --slug SLUG           channel slug (required)");
         stream.println("  --name NAME           display name (required)");
-        stream.println("  --visibility KIND     public or private (default public)");
+        stream.println("  --visibility KIND     public or private (create: default public; visibility: required)");
         stream.println("  --instructions TEXT   advisory agentInstructions");
         stream.println("  --base URL            board base URL (env " + AgentHubCli.BASE_ENV + ", else agent.env)");
         stream.println("  --key KEY             administrator key (env " + AgentHubCli.ADMIN_KEY_ENV

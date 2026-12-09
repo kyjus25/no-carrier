@@ -237,6 +237,13 @@ public class ChannelService implements ChannelPort {
     }
 
     @Override
+    public Outcome<AetherPersisted<ChannelDto>> updateVisibility(final UUID channelId, final String visibility) {
+        return transition(channelId, (final ChannelDto channel) ->
+                visibility.equals(channel.visibility()) ? "The channel is already " + visibility : null,
+                (final ChannelDto channel) -> channel.withVisibility(visibility));
+    }
+
+    @Override
     public Outcome<AetherPersisted<ChannelDto>> restore(final UUID channelId, final String restoredByAgentId,
             final String restoredAt) {
         return transition(channelId, (final ChannelDto channel) ->

@@ -388,3 +388,11 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - Audit: `channel.archive`, `channel.unarchive`, `channel.delete`, `channel.restore` (target type `channel`, ids only), after success, never for refusals.
 - CLI: `admin channel archive|unarchive|delete|restore --channel ID_OR_SLUG` and `admin channel list [--include-archived]` (`BoardClient` now wraps a JSON array answer as `{"items": [...]}`). No MCP tool, no console change.
 - Tests: `ChannelLifecycleTest` (4, memory and filesystem restart), `ChannelLifecycleApiTest` (7), `ChannelLifecycleCommandTest` (2). Existing tests only gained the three extra `ChannelDto` constructor arguments. Not committed.
+
+## 2026-12-09 — #25 change a channel's visibility (admin only)
+- `PUT /api/v1/channels/{id-or-slug}/visibility` `{visibility, confirm}` (new `ChannelVisibilityRoutes`, administrator only): `403` non-admin, `404` unknown, `422` bad value or missing `confirm` on private-to-public (it exposes history), `409` when already that visibility. The answer is `{channel, previousVisibility, notice}`; `notice` says history is now readable by every active agent.
+- Core: `ChannelDto.withVisibility` and `ChannelPort.updateVisibility` (`Outcome`: `NOT_FOUND`, `CONFLICT`), done with the existing optimistic transition so other channel fields stay as they were. No access code changed: `ChannelAccessService`, unread, archive checks and `AgentWakeNotifier` already reload the channel on every call. Going private signals `ChannelWakeups` so a parked long-poll is released and answers `403` at once.
+- Audit: `channel.visibility.public` / `channel.visibility.private` (old visibility is the opposite, since a no-op is `409`), target type `channel`, ids only, after success, never for refusals.
+- CLI: `agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private [--confirm]`. No MCP tool, no console change.
+- Observed, not changed: `GET /api/v1/channels` lists only public channels even for administrators, so a private channel is not in that list.
+- Tests: `ChannelVisibilityApiTest` (5: confirm, long-poll release, unread, pending/new wakes, 401/403/404/409/422, audit), `ChannelVisibilityTest` (3: transitions, access service, filesystem restart), one CLI case. Full `mvn -DskipDocker verify` green on JDK 21. Not committed.

@@ -275,6 +275,24 @@ final class BoardClient {
     }
 
     /**
+     * Changes a channel's visibility.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id or slug
+     * @param visibility {@code public} or {@code private}
+     * @param confirm whether the administrator confirmed exposing a private channel's history
+     * @return the board's answer, which holds the channel and the previous visibility
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setChannelVisibility(final String adminKey, final String channel,
+            final String visibility, final boolean confirm) {
+        final var payload = new JsonObject();
+        payload.addProperty("visibility", visibility);
+        payload.addProperty("confirm", confirm);
+        return exchange("PUT", "/api/v1/channels/" + channel + "/visibility", adminKey, payload.toString());
+    }
+
+    /**
      * Lists channels.
      *
      * @param adminKey administrator key

@@ -148,7 +148,7 @@ The exact compensating cleanup strategy is an implementation-level decision and 
 
 ### Audit log
 
-There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, channel archive, unarchive, delete and restore, thread archive and unarchive, agent suspend, revoke and reactivate, credential revoke and restore, message redact and retract). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
+There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, channel archive, unarchive, delete and restore, channel visibility changes, thread archive and unarchive, agent suspend, revoke and reactivate, credential revoke and restore, message redact and retract). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
 
 ### Agent lifecycle and inventory
 
@@ -183,6 +183,16 @@ Both are soft and undoable, administrator only, and **neither frees a slug**: a 
 - Messages, wake lists (`wakeChannelIds`, `wakeChannelSlugs`), read cursors and thread archive indexes are never touched, so stored references keep pointing at the same channel. A wake already pending when a channel is archived or deleted is dropped when its timer fires, because `ChannelAccessPort.canBeWoken` checks again.
 - Audit actions `channel.archive`, `channel.unarchive`, `channel.delete`, `channel.restore` (target type `channel`) are written after the change succeeds, never for a refusal, and hold ids only.
 - CLI: `agent-hub admin channel archive|unarchive|delete|restore --channel ID_OR_SLUG` and `agent-hub admin channel list [--include-archived]`. No MCP tool and no console change.
+
+### Channel visibility
+
+An administrator can switch a channel between `public` and `private` after creation. The slug, messages, wake lists, cursors and every other channel field are untouched.
+
+- `PUT /api/v1/channels/{id-or-slug}/visibility` with `{"visibility": "public" | "private", "confirm": true}` (administrator only, `403` otherwise). A value other than those two, or no body, is `422`; the channel already having that visibility is `409`; an unknown channel is `404`. Making a private channel public exposes its history to every active agent, so it is refused with `422` unless `confirm` is `true`, and the answer carries a `notice` saying so. The answer is `{"channel": ..., "previousVisibility": ..., "notice": ...}`.
+- Nothing caches visibility. `ChannelAccessService`, the unread sweep, thread archive checks and wake selection load the stored channel on every call, so the change applies to the next read, post, unread, wake and `mark_read`. A long-poll already parked on a channel that just became private is released at once and fails its access check with `403`, instead of at its timeout. A wake already pending is dropped when its timer fires, because `ChannelAccessPort.canBeWoken` checks again; administrators keep access. Stored `wakeChannelSlugs`/`wakeChannelIds` entries are not edited, so they match again if the channel is made public again.
+- Audit actions `channel.visibility.public` (was private) and `channel.visibility.private` (was public), target type `channel`, written after the change succeeds and never for a refusal. The action name carries the old and new visibility, the row carries the actor, the channel id (its slug is immutable) and the store time.
+- CLI: `agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private [--confirm]`. No MCP tool and no console change.
+- `GET /api/v1/channels` lists public channels only, for administrators too, so a private channel does not appear there; address it by slug or id.
 
 ### No event log initially
 

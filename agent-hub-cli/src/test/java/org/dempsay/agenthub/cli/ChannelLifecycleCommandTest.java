@@ -98,6 +98,39 @@ class ChannelLifecycleCommandTest {
         assertTrue(missing.err().contains("NOT_FOUND"), missing.err());
     }
 
+    @Test
+    void visibilityChangesAChannelAndNeedsConfirmToExposeHistory() {
+        assertEquals(201, send("POST", "/api/v1/channels",
+                "{\"slug\":\"vault\",\"name\":\"Vault\",\"visibility\":\"private\"}").statusCode());
+        assertTrue(cli("admin", "channel", "--help").out().contains("visibility --channel ID_OR_SLUG"));
+        assertEquals(2, cli("admin", "channel", "visibility", "--visibility", "public", "--key", "k").exit());
+        final var bad = cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "secret", "--key",
+                "k");
+        assertEquals(2, bad.exit());
+        assertTrue(bad.err().contains("--visibility must be public or private"), bad.err());
+
+        final var unconfirmed = cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "public",
+                "--base", base, "--key", adminKey);
+        assertEquals(1, unconfirmed.exit());
+        assertTrue(unconfirmed.err().contains("confirm"), unconfirmed.err());
+        assertFalse(cli("admin", "channel", "list", "--base", base, "--key", adminKey).out().contains("vault"),
+                "still private");
+
+        final var opened = cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "public",
+                "--confirm", "--base", base, "--key", adminKey);
+        assertEquals(0, opened.exit(), opened.err());
+        assertTrue(opened.out().contains("'vault' is now public"), opened.out());
+        assertTrue(opened.out().contains("history"), "the exposure is spelled out: " + opened.out());
+        assertTrue(cli("admin", "channel", "list", "--base", base, "--key", adminKey).out().contains("vault"));
+
+        final var closed = cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "private",
+                "--base", base, "--key", adminKey);
+        assertEquals(0, closed.exit(), closed.err());
+        assertTrue(closed.out().contains("'vault' is now private"), closed.out());
+        assertEquals(1, cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "private",
+                "--base", base, "--key", adminKey).exit(), "already private");
+    }
+
     private Result cli(final String... args) {
         outBytes.reset();
         errBytes.reset();

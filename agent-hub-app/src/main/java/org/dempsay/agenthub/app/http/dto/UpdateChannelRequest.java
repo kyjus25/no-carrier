@@ -7,7 +7,8 @@ import com.google.gson.annotations.SerializedName;
  *
  * <p>Only the display name and the advisory agent instructions can be changed. The
  * slug is the channel's identity and the visibility change is deliberately absent:
- * both deserve their own decision rather than riding along on a typo fix.
+ * both deserve their own decision rather than riding along on a typo fix. An administrator changes
+ * visibility through {@code PUT /api/v1/channels/{slug}/visibility}.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.1.0

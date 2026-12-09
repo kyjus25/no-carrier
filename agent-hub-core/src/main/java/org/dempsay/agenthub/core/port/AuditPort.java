@@ -63,6 +63,12 @@ public interface AuditPort {
     /** Action: a deleted channel was restored. */
     String CHANNEL_RESTORE = "channel.restore";
 
+    /** Action: a private channel was made public, so its history is readable by every active agent. */
+    String CHANNEL_VISIBILITY_PUBLIC = "channel.visibility.public";
+
+    /** Action: a public channel was made private. */
+    String CHANNEL_VISIBILITY_PRIVATE = "channel.visibility.private";
+
     /** Action: threads in a channel were archived. */
     String THREADS_ARCHIVE = "threads.archive";
 

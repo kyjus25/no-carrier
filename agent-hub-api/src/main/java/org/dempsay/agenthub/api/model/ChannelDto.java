@@ -103,6 +103,18 @@ public record ChannelDto(
     }
 
     /**
+     * Returns a copy with another visibility. Nothing else changes, and the slug stays.
+     *
+     * @param newVisibility {@code public} or {@code private}
+     * @return copy with the new visibility
+     * @since 1.0.0
+     */
+    public ChannelDto withVisibility(final String newVisibility) {
+        return new ChannelDto(slug, name, newVisibility, createdByAgentId, deleted, deletedAt, deletedByAgentId,
+                restoredAt, restoredByAgentId, agentInstructions, archived, archivedAt, archivedByAgentId);
+    }
+
+    /**
      * Returns a copy that is no longer deleted. The deletion record is cleared and the restoration is noted.
      *
      * @param at restoration instant
