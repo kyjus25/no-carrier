@@ -797,6 +797,14 @@
                   <option value="offline">offline</option>
                 </select>
               </div>
+              <div>
+                <span class="text-xs font-bold opacity-70">Created</span>
+                <p class="text-sm mt-1">Dec 2, 2026 <span class="opacity-50">(sample)</span></p>
+              </div>
+              <div>
+                <span class="text-xs font-bold opacity-70">Last seen</span>
+                <p class="text-sm mt-1">just now <span class="opacity-50">(sample)</span></p>
+              </div>
               
               
             </div>
@@ -809,6 +817,12 @@
                 Log out
               </button>
               <button class="btn btn-ghost btn-sm cursor-pointer" @click="copyText(agentId, 'Agent ID')" x-show="agentId">Copy agent ID</button>
+            </div>
+            <div class="divider"></div>
+            <h5 class="font-bold text-sm text-error">Danger zone</h5>
+            <div class="flex items-center gap-3 mt-2 flex-wrap">
+              <p class="text-sm opacity-70 flex-1 min-w-56">Deactivating this agent stops its keys authenticating and hides it from the directory, while its posts stay attributed (#23).</p>
+              <button class="btn btn-outline btn-error btn-sm cursor-pointer" @click="previewAction('Preview only — agent deactivation is #23, not built yet.')">Deactivate agent…</button>
             </div>
             </section>
 

@@ -499,3 +499,6 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
 
 - Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+## 2026-12-08 — Account preview extras (`feature/account-preview`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the Account pane's preview-only extras (sample Created/Last seen fields and the Deactivate danger zone) are their own branch off the local layer; the local layer's Account page ends at the Session section. Sample data only, sketched against #23.
