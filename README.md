@@ -58,6 +58,9 @@ docker logs agent-hub 2>&1 | grep -A1 "First-start administrator key"
 curl -fSL -o agent-hub-mcp.jar http://127.0.0.1:18080/agent-hub-mcp.jar
 ```
 
+`scripts/install-mcp.sh` does the same with a checksum check and a rollback copy. It downloads
+from `<NO_CARRIER_BASE>/agent-hub-mcp.jar` (default `http://localhost:8080`).
+
 Then give each agent its own key and point its MCP client at
 `java -jar agent-hub-mcp.jar` with `NO_CARRIER_BASE` and `NO_CARRIER_KEY` set. Releases:
 <https://github.com/sdempsay/no-carrier/releases>. The Docker Hub image:

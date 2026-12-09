@@ -199,10 +199,9 @@ gh release create "$VERSION" --verify-tag --title "$VERSION" --generate-notes \
 ```
 
 Attaching assets is optional. The 1.0.1 release also carries `agent-hub-mcp.jar` (a renamed copy of
-`agent-hub-mcp/target/agent-hub-mcp-<version>-exec.jar`) and the app jar. The only consumer of
-those assets is `scripts/install-mcp.sh` when it runs **without** `MCP_URL`: by default it
-downloads `releases/latest/download/agent-hub-mcp.jar` from GitHub, not from the board. If you want
-that default path to work for a release, attach an asset with exactly that name.
+`agent-hub-mcp/target/agent-hub-mcp-<version>-exec.jar`) and the app jar. `scripts/install-mcp.sh`
+does not use them: it downloads the jar from the board. They only matter if someone sets `MCP_URL`
+to the release asset.
 
 ---
 
@@ -361,18 +360,18 @@ curl -fSL -o agent-hub-mcp.jar http://127.0.0.1:18080/agent-hub-mcp.jar
 `scripts/install-mcp.sh` adds a checksum check, a jar-format check, an atomic swap and a
 `.prev` rollback copy. It puts the jar in the host folder `MCP_DIR` (default
 `/srv/no-carrier/mcp`, which is the folder meant to be mounted at the `AGENT_HUB_MCP_JAR`
-location). **It downloads from GitHub Releases unless `MCP_URL` is set**, so to install from the
-board, set `MCP_URL`:
+location). **It downloads from the board:** `<NO_CARRIER_BASE>/agent-hub-mcp.jar`, or
+`http://localhost:8080/agent-hub-mcp.jar` when `NO_CARRIER_BASE` is not set. `MCP_URL` overrides
+the download URL.
+
+Get the script from a checkout of the repository, or from GitHub (the board does not serve it):
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh
 less install-mcp.sh
-MCP_URL=http://127.0.0.1:18080/agent-hub-mcp.jar MCP_DIR="$HOME/.local/share/no-carrier" \
+NO_CARRIER_BASE=http://127.0.0.1:18080 MCP_DIR="$HOME/.local/share/no-carrier" \
   MCP_SHA256=<expected sha256, optional> bash install-mcp.sh
 ```
-
-Without `MCP_URL` it reads the GitHub release asset named exactly `agent-hub-mcp.jar`, from
-`NO_CARRIER_VERSION` (a bare tag such as `1.0.1`; default latest). See step 3a.
 
 Caveats of piping curl into bash:
 - You run whatever the server returns at that moment, without seeing it first. Pin to a tag or
