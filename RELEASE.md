@@ -283,3 +283,36 @@ change the `Dockerfile` or the `README.md`.**
 - **Server-side admin key secret.** Issue #22 says the admin key is "provided as a
   secret/env var". The current server reads no such variable (see 4b). If that behavior is
   wanted, it needs a code change.
+
+## Installing the MCP client jar on a host (no Docker needed)
+
+`scripts/install-mcp.sh` downloads the MCP client jar and puts it in the host folder that is
+mounted at the `AGENT_HUB_MCP_JAR` location (default `/srv/no-carrier/mcp/agent-hub-mcp.jar`).
+Re-running it upgrades in place: it keeps the old jar as `agent-hub-mcp.jar.prev` and swaps
+the new one in atomically.
+
+It expects each release to have an asset named exactly `agent-hub-mcp.jar` (upload the
+`agent-hub-mcp/target/*-exec.jar` under that name). Set `MCP_URL` to install from somewhere
+else, such as a private location.
+
+Quick install (latest release):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh | bash
+```
+
+Safer install (recommended): download, read, then run, pinned to a version and checksum:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/sdempsay/no-carrier/master/scripts/install-mcp.sh
+less install-mcp.sh
+NO_CARRIER_VERSION=v1.1.0 MCP_SHA256=<sha256 from the release notes> bash install-mcp.sh
+```
+
+Caveats of piping curl into bash:
+- You run whatever the server returns at that moment, without seeing it first. Pin to a tag or
+  commit (replace `master` in the URL) so the script can't change under you.
+- The script is wrapped in `main()`, so a dropped connection can't run half of it.
+- It may call `sudo` to write to `/srv`, so read it before running it on a new host.
+- Publish the jar's sha256 with each release and pass `MCP_SHA256`; the script refuses a
+  mismatch, and refuses any download that isn't a jar.
