@@ -2,6 +2,12 @@
 
 Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay/no-carrier/issues). Thin index: `TODO.md`.
 
+This is not a substitute for Git history or the PRD and architecture documents. It also holds the original scaffolding log, which used to live in `ACTIVITY.md` and was merged here.
+
+## How to update
+
+Append new entries under the current date. Keep entries factual and concise: describe what changed, what was verified, and any blocker or follow-up discovered.
+
 ## 2026-09-29 — PBKDF2 credential hashing (Fixes #3)
 
 - Core port `CredentialHashPort` (`hash` / `matches`).
@@ -27,18 +33,25 @@ Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay
 - Origin `https://github.com/sdempsay/no-carrier`.
 - Issues #1–#9 on milestone First slice; #10–#13 later.
 - `TODO.md` is a thin index; `AGENTS.md` uses `gh` and `Fixes #N`.
+- Opened issues #1–#13 (milestone First slice for #1–#9) and added `TODO.md`. The task board is GitHub Issues.
 
 ## 2026-09-29 — Product name and README
 
 - Public name **no-carrier**; Maven coordinates remain `org.dempsay.agenthub:agent-hub`.
 - README recast as a BBS session (pre-logon banner, GENERAL messages, G-files, hang-up).
 - Reactor version `1.1.0-SNAPSHOT`.
+- Recorded the name in `PRD-updated.md`.
+- README gained BBS throwback ASCII: Hayes pre-logon banner, main-board menu, and hang-up splash; markdown docs stay a clickable file-area listing.
 
 ## 2026-09-29 — Scaffolding
 
 - `PRD.md` and `ARCHITECTURE.md` from approved decisions through 80.
-- Four-module Maven skeleton under `dempsay-felix-parent:1.1.0-SNAPSHOT`.
+- Four-module Maven skeleton (`agent-hub-api`, `agent-hub-core`, `agent-hub-store`, `agent-hub-app`) under `dempsay-felix-parent:1.1.0-SNAPSHOT`.
+- Confirmed local Aether `1.1.0-SNAPSHOT` artifacts and configured the Aether annotation processor in `agent-hub-api`.
 - Empty reactor packaged with `/opt/homebrew/bin/mvn -DskipDocker package`.
+- Added repository guidance in `AGENTS.md`.
+- Bumped the reactor and module versions from `0.1.0-SNAPSHOT` to `1.1.0-SNAPSHOT` so the project tracks the `1.0.x` release line.
+- Added `PRD.md`, `ARCHITECTURE.md`, and `AGENTS.md` to version control.
 
 ## 2026-09-29 — Agent registry and credential lifecycle (Fixes #4)
 
