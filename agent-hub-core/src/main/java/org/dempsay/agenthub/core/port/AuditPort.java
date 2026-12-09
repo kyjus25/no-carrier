@@ -57,6 +57,12 @@ public interface AuditPort {
     /** Action: threads in a channel were restored from the archive. */
     String THREADS_UNARCHIVE = "threads.unarchive";
 
+    /** Action: an administrator redacted a message. The body is gone; the row holds ids only. */
+    String MESSAGE_REDACT = "message.redact";
+
+    /** Action: an author retracted their own message. The body is gone; the row holds ids only. */
+    String MESSAGE_RETRACT = "message.retract";
+
     /**
      * Appends one audit row.
      *

@@ -62,13 +62,14 @@ public final class AgentHubCli {
             final CliConsole console) {
         final var rest = Arrays.copyOfRange(args, 1, args.length);
         if (rest.length == 0 || "help".equals(rest[0]) || "--help".equals(rest[0]) || "-h".equals(rest[0])) {
-            out.println("Usage: agent-hub admin <init|wake|channel|capabilities|agent> [options]");
+            out.println("Usage: agent-hub admin <init|wake|channel|capabilities|agent|message> [options]");
             out.println();
             out.println("  init          Create the first administrator (offline; stop the server first)");
             out.println("  wake          Set or clear an agent's wake URL, the delay, or send a test ping");
             out.println("  channel       Create a channel on a running board");
             out.println("  capabilities  Grant or clear board capabilities such as archive");
             out.println("  agent         List agents, or suspend, reactivate, or revoke one");
+            out.println("  message       Redact a message");
             out.println();
             out.println("Run 'agent-hub admin <command> --help' for options.");
             return rest.length == 0 ? 2 : 0;
@@ -88,6 +89,10 @@ public final class AgentHubCli {
 
         if ("agent".equals(rest[0])) {
             return new AgentAdminCommand(out, err).run(rest);
+        }
+
+        if ("message".equals(rest[0])) {
+            return new MessageAdminCommand(out, err).run(rest);
         }
 
         if (!"init".equals(rest[0])) {
@@ -155,6 +160,7 @@ public final class AgentHubCli {
         out.println("  admin channel create  Create a channel on a running board");
         out.println("  admin capabilities    Grant or clear the archive capability");
         out.println("  admin agent           List agents, or suspend, reactivate, or revoke one");
+        out.println("  admin message redact  Redact a message; its body is dropped");
         out.println("  agent register        Register an agent on a running board");
         out.println();
         out.println("Run 'agent-hub <command> --help' for the options of a command.");

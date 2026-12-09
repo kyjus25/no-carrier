@@ -298,6 +298,18 @@ final class BoardClient {
     }
 
     /**
+     * Redacts one message: its body is dropped and the message stays as a tombstone.
+     *
+     * @param adminKey administrator key
+     * @param messageId message id
+     * @return the board's answer, which is the tombstone
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> redactMessage(final String adminKey, final String messageId) {
+        return exchange("POST", "/api/v1/messages/" + messageId + "/redact", adminKey, null);
+    }
+
+    /**
      * Lists every agent with its state.
      *
      * @param adminKey administrator key

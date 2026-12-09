@@ -153,6 +153,7 @@ public final class ApiRoutes {
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
         new AgentAdminRoutes(http, services).register();
+        new MessageRemovalRoutes(http, services).register();
     }
 
     /**
@@ -1347,7 +1348,7 @@ public final class ApiRoutes {
                 channel.agentInstructions());
     }
 
-    private static ApiMessageDto toApiMessage(final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted) {
+    static ApiMessageDto toApiMessage(final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted) {
         final var metadata = persisted.metadata();
         final var message = persisted.resource();
         return new ApiMessageDto(
@@ -1368,7 +1369,8 @@ public final class ApiRoutes {
                 message.isPinned(),
                 message.isArchived(),
                 message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
-                message.supersedes());
+                message.supersedes(),
+                message.removal());
     }
 
     private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {

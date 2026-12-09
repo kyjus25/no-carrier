@@ -371,3 +371,11 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - CLI: `agent-hub admin agent list [--json]` and `suspend|reactivate|revoke --agent ID`. No MCP tool, no console change.
 - Tests: `AgentLifecycleTest` (15, core with in-memory and filesystem stores), `AgentAdminApiTest` (8), `AgentAdminCommandTest` (3), and one wake case in `WakePingTest`. Full `mvn -DskipDocker verify` green. Not committed.
 
+
+## 2026-12-09 — #28 redact and retract messages
+- New `MessagePort.redact` (administrator) and `retract` (author, any time), both soft: the message becomes a tombstone (`deleted`, `deletedAt`, `deletedByAgentId`, new nullable `MessageDto.removal` = `redacted`|`retracted`) and the body is dropped from storage, so every read path returns an empty body. Core returns `Outcome` codes (`NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `INTERNAL`); the write runs under the visibility lock like other message writes. The existing `delete` is unchanged and still not exposed.
+- REST: `POST /api/v1/messages/{id}/redact` (admin, `403` otherwise) and `POST /api/v1/messages/{id}/retract` (author; `403` for another agent, `404` when the caller cannot read the channel). Already-removed is `409`. `ApiMessageDto` gains `removal`. New `MessageRemovalRoutes`.
+- Audit: `message.redact` and `message.retract` after success, ids only. No `reason` is accepted or stored, so nothing but identifiers can reach the audit log.
+- CLI: `agent-hub admin message redact --message ID`. No MCP tool, no console change.
+- Not done: summaries that quote a redacted message are not detected; an administrator redacts the summary by its id. The original body is not kept for administrators.
+- Tests: `MessageRemovalApiTest` (7), `MessageAdminCommandTest` (2), two cases in `CoreServicesInMemoryTest`, one restart case in `FilesystemRestartTest`. Full `mvn -DskipDocker verify` green. Not committed.
