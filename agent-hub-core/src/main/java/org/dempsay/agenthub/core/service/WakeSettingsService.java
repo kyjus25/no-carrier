@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -35,9 +36,11 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * {@link AgentDto} are nullable, and the filesystem store leaves them null when an
  * older document does not contain them.
  *
- * <p>Extra wake channels are stored by channel id in {@code wakeChannelIds}. Slugs are accepted
- * as input and resolved to ids; a slug that names no channel yet stays in {@code wakeChannelSlugs}
- * until {@link #migrateChannelKeys()} can resolve it.
+ * <p>Extra wake channels are stored by channel id in {@code wakeChannelIds}, and reads prefer it.
+ * Slugs are accepted as input and resolved to ids. {@code wakeChannelSlugs} keeps the full slug
+ * list as well, resolved and unresolved, on every wake write and in {@link #migrateChannelKeys()},
+ * so a build that reads only slugs still works after a rollback. A slug that names no channel yet
+ * is resolved to an id when the migration next runs.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -97,9 +100,9 @@ public final class WakeSettingsService implements WakeSettingsPort {
             newSlugs = agent.wakeChannelSlugs();
             newIds = agent.wakeChannelIds();
         } else {
-            final var resolved = resolve(WakeRules.normalizeSlugs(update.wakeChannelSlugs()));
-            newSlugs = IdList.join(resolved.unresolved());
-            newIds = IdList.join(resolved.ids());
+            final var normalized = WakeRules.normalizeSlugs(update.wakeChannelSlugs());
+            newSlugs = normalized;
+            newIds = IdList.join(resolve(normalized).ids());
         }
         final Integer newCooldown;
         if (update.clearWakeCooldown()) {
@@ -215,8 +218,10 @@ public final class WakeSettingsService implements WakeSettingsPort {
         int migrated = 0;
         int unresolved = 0;
         for (final var persisted : listed.response()) {
-            final var legacy = IdList.split(persisted.resource().wakeChannelSlugs());
-            if (legacy.isEmpty()) {
+            final var agent = persisted.resource();
+            final var stored = new LinkedHashSet<>(IdList.split(agent.wakeChannelIds()));
+            final var legacy = IdList.split(agent.wakeChannelSlugs());
+            if (stored.isEmpty() && legacy.isEmpty()) {
                 continue;
             }
             final var resolved = resolve(String.join(",", legacy));
@@ -225,19 +230,46 @@ public final class WakeSettingsService implements WakeSettingsPort {
                         + " names no channel; kept as stored");
             }
             unresolved += resolved.unresolved().size();
-            if (resolved.ids().isEmpty()) {
+            final var merged = new LinkedHashSet<>(stored);
+            merged.addAll(resolved.ids());
+            final var newIds = IdList.join(new ArrayList<>(merged));
+            final var newSlugs = fullSlugs(persisted.metadata().id(), legacy, merged);
+            if (Objects.equals(newIds, agent.wakeChannelIds()) && Objects.equals(newSlugs, agent.wakeChannelSlugs())) {
                 continue;
             }
-            final var merged = new LinkedHashSet<>(IdList.split(persisted.resource().wakeChannelIds()));
-            merged.addAll(resolved.ids());
-            final var saved = agents.updateWakeChannels(UUID.fromString(persisted.metadata().id()),
-                    IdList.join(new ArrayList<>(merged)), IdList.join(resolved.unresolved()));
+            final var saved = agents.updateWakeChannels(UUID.fromString(persisted.metadata().id()), newIds, newSlugs);
             if (saved.wasError()) {
                 return ExceptionalResponse.failure();
             }
-            migrated += resolved.ids().size();
+            migrated += merged.size() - stored.size();
         }
         return ExceptionalResponse.success(new WakeMigrationReport(migrated, unresolved));
+    }
+
+    private String fullSlugs(final String agentId, final List<String> legacy, final Set<String> channelIds) {
+        final var slugs = new ArrayList<String>();
+        for (final var slug : legacy) {
+            addSlug(slugs, slug);
+        }
+        for (final var id : channelIds) {
+            final var slug = slugOf(id);
+            if (Objects.nonNull(slug)) {
+                addSlug(slugs, slug);
+            }
+        }
+        final var joined = IdList.join(slugs);
+        if (WakeRules.slugsProblem(joined) != null) {
+            LOG.warning("wake channel slugs for agent " + agentId
+                    + " do not fit the slug list; keeping the slugs already stored");
+            return IdList.join(legacy);
+        }
+        return joined;
+    }
+
+    private static void addSlug(final List<String> slugs, final String slug) {
+        if (slugs.stream().noneMatch(slug::equalsIgnoreCase)) {
+            slugs.add(slug);
+        }
     }
 
     private ResolvedChannels resolve(final String slugs) {
@@ -260,23 +292,22 @@ public final class WakeSettingsService implements WakeSettingsPort {
     private String displaySlugs(final AgentDto agent) {
         final var shown = new ArrayList<String>();
         for (final var id : IdList.split(agent.wakeChannelIds())) {
-            shown.add(slugOrId(id));
+            final var slug = slugOf(id);
+            shown.add(Objects.isNull(slug) ? id : slug);
         }
         for (final var slug : IdList.split(agent.wakeChannelSlugs())) {
-            if (!shown.contains(slug)) {
-                shown.add(slug);
-            }
+            addSlug(shown, slug);
         }
         return IdList.join(shown);
     }
 
-    private String slugOrId(final String id) {
+    private String slugOf(final String id) {
         final var parsed = ExceptionalSupplier.of(() -> UUID.fromString(id)).execute();
         if (parsed.wasError()) {
-            return id;
+            return null;
         }
         final var channel = channels.get(parsed.response());
-        return channel.wasNoError() ? channel.response().resource().slug() : id;
+        return channel.wasNoError() ? channel.response().resource().slug() : null;
     }
 
     private record ResolvedChannels(List<String> ids, List<String> unresolved) {

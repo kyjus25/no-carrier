@@ -26,7 +26,9 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * @param wakeHeaderName optional header that carries {@code wakeKey};
  *     null means {@code X-Agent-Hub-Wake-Key}
  * @param wakeChannelSlugs optional comma-separated extra channel slugs that use the same
- *     wake rule as the home channel; null or blank keeps home-channel-only matching
+ *     wake rule as the home channel; null or blank keeps home-channel-only matching. Every wake
+ *     write keeps the full list here (resolved and unresolved) so a build that reads only slugs
+ *     still works; {@code wakeChannelIds} is preferred when both are present
  * @param wakeCooldownSeconds optional per-agent wake debounce override in seconds;
  *     null inherits the board-wide {@code wakeDelaySeconds}
  * @param wakeSeq optional monotonic wake sequence number persisted across restarts;
@@ -68,6 +70,39 @@ public record AgentDto(
         @Nullable Long wakeSeq,
         @Nullable @MaxLength(512) String capabilities,
         @Nullable @MaxLength(16384) String wakeChannelIds) {
+
+    /**
+     * Creates an agent with no owner, profile, wake settings, sequence, or capabilities.
+     *
+     * @param name display name
+     * @param kind {@code human} or {@code automated}
+     * @param declaredStatus {@code online}, {@code busy}, {@code away}, or {@code offline}
+     * @param lifecycleState {@code pending}, {@code active}, {@code suspended}, or {@code revoked}
+     * @return agent with every optional field null
+     * @since 1.0.0
+     */
+    public static AgentDto of(final String name, final String kind, final String declaredStatus,
+            final String lifecycleState) {
+        return new AgentDto(name, kind, null, null, null, null, declaredStatus, null, lifecycleState,
+                null, null, null, null, null, null, null, null);
+    }
+
+    /**
+     * Returns a copy with an owner and directory profile. All other fields are kept.
+     *
+     * @param newOwnerAgentId owning agent metadata id, or null
+     * @param newProvider model provider name, or null
+     * @param newModel model identifier, or null
+     * @param newEndpoint discovery URL, or null
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withProfile(final String newOwnerAgentId, final String newProvider, final String newModel,
+            final String newEndpoint) {
+        return new AgentDto(name, kind, newOwnerAgentId, newProvider, newModel, newEndpoint, declaredStatus,
+                lastSeenAt, lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds,
+                wakeSeq, capabilities, wakeChannelIds);
+    }
 
     /**
      * Returns a copy with a new lifecycle state. Wake settings and sequence are kept.
@@ -167,7 +202,7 @@ public record AgentDto(
      * Returns a copy with replacement extra wake channels. All other fields are kept.
      *
      * @param newWakeChannelIds comma-separated channel ids, or null
-     * @param newWakeChannelSlugs comma-separated legacy slugs that could not be resolved to an id, or null
+     * @param newWakeChannelSlugs comma-separated slugs of every extra channel, resolved or not, or null
      * @return copy
      * @since 1.0.0
      */

@@ -436,24 +436,12 @@ public final class ApiRoutes {
             return;
         }
 
-        final var created = services.agents().create(new AgentDto(
+        final var created = services.agents().create(AgentDto.of(
                 request.name(),
                 request.kind(),
-                request.ownerAgentId(),
-                request.provider(),
-                request.model(),
-                request.endpoint(),
                 isBlank(request.declaredStatus()) ? "offline" : request.declaredStatus(),
-                null,
-                "active",
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null));
+                "active").withProfile(request.ownerAgentId(), request.provider(), request.model(),
+                        request.endpoint()));
         if (created.wasError()) {
             serverError(context, "Failed to create agent");
             return;

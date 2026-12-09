@@ -66,7 +66,7 @@ class WakeChannelKeyingTest {
 
         final var stored = agents.get(agentId).response().resource();
         assertEquals(channelId.toString(), stored.wakeChannelIds());
-        assertNull(stored.wakeChannelSlugs(), "a resolved slug is not kept as a slug");
+        assertEquals("weekly-work", stored.wakeChannelSlugs(), "the slug list is kept for rollback");
 
         final var candidate = candidate(agentId, stored);
         assertEquals(List.of(new WakeRelevance.Match(agentId.toString(), WakeTrigger.CHANNEL_ACTIVITY)),
@@ -102,7 +102,7 @@ class WakeChannelKeyingTest {
         assertTrue(settings.replace(agentId, URL, null, null, "weekly-work,ghost").wasNoError());
 
         final var stored = agents.get(agentId).response().resource();
-        assertEquals("ghost", stored.wakeChannelSlugs(), "an unknown slug is kept, not dropped");
+        assertEquals("weekly-work,ghost", stored.wakeChannelSlugs(), "the full slug list is kept, unresolved included");
         assertEquals("weekly-work,ghost", settings.view(agentId).response().wakeChannelSlugs());
         assertEquals(1, WakeRelevance.selectMatches(false, OTHER_AUTHOR,
                 new WakeRelevance.Channel(null, "ghost"), false, Set.of(), Set.of(),
@@ -111,13 +111,55 @@ class WakeChannelKeyingTest {
         final var ghostId = createChannel("ghost");
         assertEquals(new WakeMigrationReport(1, 0), settings.migrateChannelKeys().response());
         final var migrated = agents.get(agentId).response();
-        assertNull(migrated.resource().wakeChannelSlugs());
+        assertEquals("weekly-work,ghost", migrated.resource().wakeChannelSlugs(), "migration keeps every slug");
         assertEquals(2, migrated.resource().wakeChannelIds().split(",").length);
         assertTrue(migrated.resource().wakeChannelIds().contains(ghostId.toString()));
 
         assertEquals(new WakeMigrationReport(0, 0), settings.migrateChannelKeys().response());
         assertEquals(migrated.metadata().version(), agents.get(agentId).response().metadata().version(),
                 "a second run writes nothing");
+    }
+
+    @Test
+    void migrationBackfillsTheSlugListForAgentsThatOnlyHaveIds() {
+        final var weekly = createChannel("weekly-work");
+        final var retired = createChannel("retired");
+        assertTrue(channels.delete(retired, OTHER_AUTHOR, "2026-12-09T00:00:00Z").wasNoError());
+        final var agentId = UUID.fromString(agents.create(AgentDto.of("peyton", "automated", "online", "active")
+                .withWakeChannels(weekly + "," + retired, null)).response().metadata().id());
+
+        assertEquals(new WakeMigrationReport(0, 0), settings.migrateChannelKeys().response());
+        final var stored = agents.get(agentId).response();
+        assertEquals(weekly + "," + retired, stored.resource().wakeChannelIds(), "ids stay authoritative");
+        assertEquals("weekly-work,retired", stored.resource().wakeChannelSlugs());
+
+        assertEquals(new WakeMigrationReport(0, 0), settings.migrateChannelKeys().response());
+        assertEquals(stored.metadata().version(), agents.get(agentId).response().metadata().version(),
+                "a second run writes nothing");
+    }
+
+    @Test
+    void everyWakeWriteKeepsTheFullSlugListAlongsideTheIds() {
+        final var weekly = createChannel("weekly-work");
+        final var agentId = createAgent("peyton", null);
+
+        assertTrue(settings.replace(agentId, URL, null, null, "Weekly-Work, ghost, weekly-work").wasNoError());
+        var stored = agents.get(agentId).response().resource();
+        assertEquals("weekly-work,ghost", stored.wakeChannelSlugs());
+        assertEquals(weekly.toString(), stored.wakeChannelIds());
+
+        assertTrue(settings.replace(agentId, URL, null, null, null).wasNoError());
+        stored = agents.get(agentId).response().resource();
+        assertEquals("weekly-work,ghost", stored.wakeChannelSlugs(), "omitting the list keeps it");
+        assertEquals(weekly.toString(), stored.wakeChannelIds());
+
+        assertTrue(settings.replace(agentId, URL, null, null, "ghost").wasNoError());
+        stored = agents.get(agentId).response().resource();
+        assertEquals("ghost", stored.wakeChannelSlugs());
+        assertNull(stored.wakeChannelIds());
+
+        assertTrue(settings.clear(agentId).wasNoError());
+        assertNull(agents.get(agentId).response().resource().wakeChannelSlugs());
     }
 
     @Test
@@ -152,7 +194,7 @@ class WakeChannelKeyingTest {
         assertEquals(new WakeMigrationReport(2, 1), report.response());
         final var stored = agents.get(agentId).response().resource();
         assertEquals(weekly + "," + retired, stored.wakeChannelIds(), "a deleted channel's slug still resolves");
-        assertEquals("ghost", stored.wakeChannelSlugs(), "the unresolvable slug is kept");
+        assertEquals("weekly-work,retired,ghost", stored.wakeChannelSlugs(), "migration keeps every slug");
         assertTrue(logged.stream().anyMatch((final var line) -> line.contains("ghost") && line.contains(agentId.toString())),
                 "the unresolvable slug is logged");
         assertEquals(untouchedVersion, agents.get(untouched).response().metadata().version());
@@ -172,7 +214,7 @@ class WakeChannelKeyingTest {
 
         final var reopened = new AgentRegistryService(new FsAgentDtoStore(root));
         assertEquals(channelId, reopened.get(agentId).response().resource().wakeChannelIds());
-        assertNull(reopened.get(agentId).response().resource().wakeChannelSlugs());
+        assertEquals("weekly-work", reopened.get(agentId).response().resource().wakeChannelSlugs());
     }
 
     @Test
@@ -209,8 +251,8 @@ class WakeChannelKeyingTest {
     }
 
     private static AgentDto agent(final String name, final String legacySlugs) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, legacySlugs, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", "active")
+                .withWakeChannels(null, legacySlugs);
     }
 
     private static Candidate candidate(final UUID agentId, final AgentDto stored) {

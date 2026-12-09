@@ -125,8 +125,8 @@ class ChannelAccessRecheckTest {
     }
 
     private UUID createAgent(final String name) {
-        return UUID.fromString(agents.create(new AgentDto(name, "automated", null, null, null, null, "online", null,
-                "active", null, null, null, null, null, null, null, null)).response().metadata().id());
+        return UUID.fromString(
+                agents.create(AgentDto.of(name, "automated", "online", "active")).response().metadata().id());
     }
 
     private void setVisibility(final String visibility) {

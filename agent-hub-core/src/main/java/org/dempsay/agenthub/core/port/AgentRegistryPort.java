@@ -97,7 +97,7 @@ public interface AgentRegistryPort {
      * @param wakeUrl wake URL, or null to clear
      * @param wakeKey wake secret, or null to clear
      * @param wakeHeaderName header name, or null for the default
-     * @param wakeChannelSlugs extra slugs that could not be resolved to a channel id, or null
+     * @param wakeChannelSlugs the full extra slug list, resolved or not, or null
      * @param wakeChannelIds extra channel ids, or null
      * @param wakeCooldownSeconds per-agent cooldown override in seconds, or null to inherit board default
      * @return updated agent, or failure when the agent does not exist
@@ -111,7 +111,7 @@ public interface AgentRegistryPort {
      *
      * @param agentId agent metadata id
      * @param wakeChannelIds extra channel ids, or null
-     * @param wakeChannelSlugs extra slugs that could not be resolved to a channel id, or null
+     * @param wakeChannelSlugs the full extra slug list, resolved or not, or null
      * @return updated agent, or failure when the agent does not exist
      * @since 1.0.0
      */

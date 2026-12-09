@@ -348,3 +348,8 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - **Audit log.** New `AuditEntryDto` store, `AuditPort`/`AuditService` (record and list only), `AuthPrincipal.credentialId`, and admin-only `GET /api/v1/audit`. Recorded: agent create, capabilities set, wake set/clear, wake delay, channel create/update, thread archive/unarchive.
 - Tests: `ChannelSlugReuseTest`, `WakeChannelKeyingTest`, `ChannelAccessRecheckTest`, `AuditLogTest`, `FoundationApiTest`, and two new cases in `WakePingTest`.
 
+
+## 2026-12-09 — Foundation: keep slug wake lists for rollback
+- `WakeSettingsService.replace` now stores the full normalized slug list (resolved and unresolved) in `wakeChannelSlugs` alongside `wakeChannelIds`; `migrateChannelKeys` keeps/backfills the full list too (including agents that only had ids) and is still idempotent. Reads still prefer ids.
+- Added `AgentDto.of(name, kind, declaredStatus, lifecycleState)` and `withProfile(...)`; replaced the `new AgentDto(..., null x8)` call sites.
+- Tests: `WakeChannelKeyingTest` (slug list after migration, backfill, every wake write), updated `WakePingTest`. Full `mvn verify` green (222 tests).

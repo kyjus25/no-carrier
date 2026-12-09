@@ -476,8 +476,7 @@ class CoreServicesInMemoryTest {
     }
 
     private AgentDto agent(final String name, final String lifecycleState) {
-        return new AgentDto(name, "automated", null, null, null, null, "online", null,
-                lifecycleState, null, null, null, null, null, null, null, null);
+        return AgentDto.of(name, "automated", "online", lifecycleState);
     }
 
     private AgentCredentialDto credential(final String label) {

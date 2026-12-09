@@ -592,7 +592,7 @@ class WakePingTest {
         final var stored = runtime.graph().agents().get(UUID.fromString(peyton.id())).response().resource();
         assertEquals(runtime.graph().channels().getBySlug("weekly-work").response().metadata().id(),
                 stored.wakeChannelIds());
-        assertEquals("not-yet-created", stored.wakeChannelSlugs(), "an unknown slug is kept as given");
+        assertEquals("weekly-work,not-yet-created", stored.wakeChannelSlugs(), "the full slug list is kept for rollback");
     }
 
     private String stubUrl() {
