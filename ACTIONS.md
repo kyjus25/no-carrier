@@ -499,3 +499,6 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
 
 - Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+## 2026-12-08 — API token credentials preview (`feature/api-token-credentials`, off `feature/ui-local-features`)
+
+- Spun out of the preview stack at Justin's request: the fake credentials table on the API-token pane (issued keys with created/last-used/state, Rotate/Revoke preview actions) lives on its own branch off the local layer, not in `feature/ui-preview-features`. Sample data only, sketched against the credential lifecycle in #4; rotation UI still needs a backend action.

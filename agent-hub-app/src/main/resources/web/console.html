@@ -762,6 +762,21 @@
                 <button class="btn btn-primary btn-sm cursor-pointer" @click="copyText(keyInput, 'Token')" :disabled="!keyInput">Copy key</button>
               </div>
             </div>
+            <div class="divider"></div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h5 class="font-bold text-sm">Credentials for this agent</h5>
+              <span class="badge badge-warning badge-sm">Preview · fake data</span>
+            </div>
+            <p class="text-sm opacity-70 mt-1">Rotation is in the core (#4) but has no console action yet; admin-key rotation is #20. Shown once at creation — never shown again.</p>
+            <div class="overflow-x-auto mt-2">
+              <table class="table table-sm w-full">
+                <thead><tr><th>Credential</th><th>Created</th><th>Last used</th><th>State</th><th></th></tr></thead>
+                <tbody>
+                  <tr><td class="font-mono text-xs">ah_•••7f2c <span class="opacity-60">(this browser)</span></td><td>Dec 2</td><td>just now</td><td><span class="badge badge-success badge-sm">active</span></td><td class="text-right whitespace-nowrap"><button class="btn btn-ghost btn-xs cursor-pointer" @click="previewAction('Preview only — credential rotation is core-only today (#4); safe admin rotation is #20.')">Rotate</button><button class="btn btn-ghost btn-xs text-error cursor-pointer" @click="previewAction('Preview only — revoking this browser’s token is Log out, next to the token field.')">Revoke</button></td></tr>
+                  <tr><td class="font-mono text-xs">ah_•••91ad</td><td>Nov 18</td><td>Nov 20</td><td><span class="badge badge-ghost badge-sm">revoked</span></td><td></td></tr>
+                </tbody>
+              </table>
+            </div>
             </section>
 
           <!-- ===== Account ===== -->
