@@ -1,5 +1,6 @@
 package org.dempsay.agenthub.app.config;
 
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -16,6 +17,12 @@ import org.dempsay.agenthub.core.HubDefaults;
  * @param pbkdf2Iterations API key hashing cost
  * @param persistent whether stores are backed by the filesystem
  * @param mcpJar optional MCP exec jar served at {@code /agent-hub-mcp.jar}; null means 404
+ * @param apiProxyBaseUrl optional base URL (for example {@code https://board.example.com}) that
+ *        {@code /api/*} requests are proxied to instead of the local API; null disables proxying.
+ *        Normalized: trimmed, trailing slashes removed, blank becomes null
+ * @param apiProxyTimeoutSeconds upstream request timeout for proxied calls; must be positive.
+ *        The default sits well above the longest board long-poll (60 seconds) so held polls
+ *        complete, while a hung upstream fails instead of tying up the proxy forever
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -27,17 +34,67 @@ public record AppConfig(
         int heartbeatTimeoutSeconds,
         int pbkdf2Iterations,
         boolean persistent,
-        Path mcpJar) {
+        Path mcpJar,
+        String apiProxyBaseUrl,
+        int apiProxyTimeoutSeconds) {
 
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 16384;
     public static final int DEFAULT_HEARTBEAT_TIMEOUT_SECONDS = 300;
     public static final int DEFAULT_PBKDF2_ITERATIONS = HubDefaults.DEFAULT_PBKDF2_ITERATIONS;
+    public static final int DEFAULT_API_PROXY_TIMEOUT_SECONDS = 120;
+    public static final int DEFAULT_API_PROXY_MAX_BODY_BYTES = 4 * 1024 * 1024;
     public static final String LOOPBACK = "127.0.0.1";
+
+    public AppConfig {
+        apiProxyBaseUrl = normalizeApiProxyBaseUrl(apiProxyBaseUrl);
+        if (apiProxyTimeoutSeconds <= 0) {
+            throw new IllegalArgumentException(
+                    "apiProxyTimeoutSeconds must be positive but got: " + apiProxyTimeoutSeconds);
+        }
+    }
+
+    /**
+     * Largest request or response body the API proxy will buffer, in bytes. Reuses the
+     * message-size setting when an operator raises it, with a floor that keeps ordinary
+     * list responses (many messages) proxyable at the default message size.
+     *
+     * @return proxy body cap in bytes
+     */
+    public int apiProxyMaxBodyBytes() {
+        return Math.max(DEFAULT_API_PROXY_MAX_BODY_BYTES, maxMessageSize);
+    }
+
+    private static String normalizeApiProxyBaseUrl(final String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        var url = value.trim();
+        while (url.endsWith("/")) {
+            url = url.substring(0, url.length() - 1);
+        }
+        final URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "apiProxyBaseUrl must be an http(s) base URL like https://board.example.com but got: "
+                            + value, e);
+        }
+        final var scheme = uri.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+                || uri.getHost() == null || uri.getQuery() != null || uri.getFragment() != null) {
+            throw new IllegalArgumentException(
+                    "apiProxyBaseUrl must be an http(s) base URL like https://board.example.com but got: "
+                            + value);
+        }
+        return url;
+    }
 
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations) {
-        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true, null);
+        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true, null, null,
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
     }
 
     /**
@@ -54,7 +111,8 @@ public record AppConfig(
      */
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations, final boolean persistent) {
-        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, persistent, null);
+        this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, persistent, null,
+                null, DEFAULT_API_PROXY_TIMEOUT_SECONDS);
     }
 
     /**
@@ -66,7 +124,8 @@ public record AppConfig(
      */
     public static AppConfig onDisk(final Path dataDir, final int port) {
         return new AppConfig(dataDir, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true, null);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true, null, null,
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
     }
 
     /**
@@ -77,7 +136,8 @@ public record AppConfig(
      */
     public static AppConfig inMemory(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false, null);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false, null, null,
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
     }
 
     /**
@@ -88,7 +148,8 @@ public record AppConfig(
      */
     public static AppConfig inMemoryForTests(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
-                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false, null);
+                DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false, null, null,
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
     }
 
     public static final String USAGE = """
@@ -101,6 +162,10 @@ public record AppConfig(
               --heartbeat-timeout N    expected heartbeat interval (env AGENT_HUB_HEARTBEAT_TIMEOUT)
               --pbkdf2-iterations N    API key hashing cost (env AGENT_HUB_PBKDF2_ITERATIONS)
               --mcp-jar PATH           MCP exec jar served at /agent-hub-mcp.jar (env AGENT_HUB_MCP_JAR)
+              --api-proxy URL          proxy /api/* to this base URL, e.g. https://board.example.com
+                                     (env AGENT_HUB_API_PROXY); console and /health stay local
+              --api-proxy-timeout N    upstream timeout in seconds for proxied requests (default 120;
+                                     env AGENT_HUB_API_PROXY_TIMEOUT)
               --help                   show this message
             """;
 
@@ -111,7 +176,9 @@ public record AppConfig(
             "--max-message-size", "AGENT_HUB_MAX_MESSAGE_SIZE",
             "--heartbeat-timeout", "AGENT_HUB_HEARTBEAT_TIMEOUT",
             "--pbkdf2-iterations", "AGENT_HUB_PBKDF2_ITERATIONS",
-            "--mcp-jar", "AGENT_HUB_MCP_JAR");
+            "--mcp-jar", "AGENT_HUB_MCP_JAR",
+            "--api-proxy", "AGENT_HUB_API_PROXY",
+            "--api-proxy-timeout", "AGENT_HUB_API_PROXY_TIMEOUT");
 
     /**
      * Builds configuration from command-line arguments, falling back to environment
@@ -137,7 +204,9 @@ public record AppConfig(
                 resolveInt(args, "--heartbeat-timeout", DEFAULT_HEARTBEAT_TIMEOUT_SECONDS),
                 resolveInt(args, "--pbkdf2-iterations", DEFAULT_PBKDF2_ITERATIONS),
                 persistent,
-                resolvePath(args, "--mcp-jar"));
+                resolvePath(args, "--mcp-jar"),
+                resolveString(args, "--api-proxy", null),
+                resolveInt(args, "--api-proxy-timeout", DEFAULT_API_PROXY_TIMEOUT_SECONDS));
     }
 
     /**
@@ -149,7 +218,33 @@ public record AppConfig(
      */
     public AppConfig withMcpJar(final Path jar) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, jar);
+                persistent, jar, apiProxyBaseUrl, apiProxyTimeoutSeconds);
+    }
+
+    /**
+     * Copy with an API proxy base URL. Requests under {@code /api/*} are forwarded to this
+     * base instead of the local API; the console and {@code /health} stay local.
+     *
+     * @param baseUrl upstream base URL such as {@code https://board.example.com}, or null to disable
+     * @return copy
+     * @since 1.0.0
+     */
+    public AppConfig withApiProxy(final String baseUrl) {
+        return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
+                persistent, mcpJar, baseUrl, apiProxyTimeoutSeconds);
+    }
+
+    /**
+     * Copy with an upstream timeout for proxied requests. Must exceed the longest long-poll
+     * the board can hold (60 seconds) unless held polls may fail early.
+     *
+     * @param timeoutSeconds upstream request timeout in seconds; must be positive
+     * @return copy
+     * @since 1.0.0
+     */
+    public AppConfig withApiProxyTimeout(final int timeoutSeconds) {
+        return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
+                persistent, mcpJar, apiProxyBaseUrl, timeoutSeconds);
     }
 
     private static String resolveString(final String[] args, final String option, final String fallback) {

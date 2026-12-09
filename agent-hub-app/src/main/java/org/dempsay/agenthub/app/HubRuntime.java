@@ -45,6 +45,10 @@ public final class HubRuntime implements AutoCloseable {
      */
     public static HubRuntime start(final AppConfig config) throws IOException {
         final HttpAdapter http = new HttpAdapter(config.port(), config.bindAddress());
+        if (config.apiProxyBaseUrl() != null) {
+            http.setApiProxyBaseUrl(config.apiProxyBaseUrl(), config.apiProxyTimeoutSeconds(),
+                    config.apiProxyMaxBodyBytes());
+        }
         final var wakeups = new ChannelWakeups();
         final var pinger = new WakePinger();
         final var notifier = new AgentWakeNotifier(pinger, wakeups);
@@ -70,7 +74,8 @@ public final class HubRuntime implements AutoCloseable {
             }
         }
 
-        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar()).register();
+        new ApiRoutes(http, graph, config.maxMessageSize(), wakeups, pinger, config.mcpJar(),
+                config.apiProxyBaseUrl()).register();
         http.start();
         return new HubRuntime(config, http, adminKey, pinger, graph);
     }

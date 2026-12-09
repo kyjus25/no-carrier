@@ -91,10 +91,11 @@ public final class ApiRoutes {
     private final WakePinger wakePinger;
 
     private final Path mcpJar;
+    private final String apiProxyBaseUrl;
 
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger) {
-        this(http, services, maxMessageSize, wakeups, wakePinger, null);
+        this(http, services, maxMessageSize, wakeups, wakePinger, null, null);
     }
 
     /**
@@ -108,12 +109,30 @@ public final class ApiRoutes {
      */
     public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
             final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar) {
+        this(http, services, maxMessageSize, wakeups, wakePinger, mcpJar, null);
+    }
+
+    /**
+     * @param http adapter
+     * @param services graph
+     * @param maxMessageSize message size cap
+     * @param wakeups long-poll wakeups
+     * @param wakePinger outbound pinger
+     * @param mcpJar optional MCP exec jar published at {@code /agent-hub-mcp.jar}
+     * @param apiProxyBaseUrl when set, {@code /api/*} is proxied to this base by the adapter and
+     *        the local API routes are not registered; console and {@code /health} stay local
+     * @since 1.0.0
+     */
+    public ApiRoutes(final HttpAdapter http, final HubServiceGraph services, final int maxMessageSize,
+            final ChannelWakeups wakeups, final WakePinger wakePinger, final Path mcpJar,
+            final String apiProxyBaseUrl) {
         this.http = http;
         this.services = services;
         this.maxMessageSize = maxMessageSize;
         this.wakeups = wakeups;
         this.wakePinger = wakePinger;
         this.mcpJar = mcpJar;
+        this.apiProxyBaseUrl = apiProxyBaseUrl;
     }
 
     public void register() {
@@ -127,6 +146,12 @@ public final class ApiRoutes {
         http.get("/favicon.svg", this::handleFavicon);
         http.get("/favicon.ico", this::handleFavicon);
         http.get("/agent-hub-mcp.jar", this::handleMcpJar);
+
+        if (apiProxyBaseUrl != null) {
+            // /api/* is proxied upstream by the adapter fallback; local API routes stay unregistered
+            // so this instance serves only the console shell (and /health) against a remote board.
+            return;
+        }
 
         http.get("/api/v1/agents", this::handleListAgents);
         http.get("/api/v1/agents/me", this::handleWhoAmI);

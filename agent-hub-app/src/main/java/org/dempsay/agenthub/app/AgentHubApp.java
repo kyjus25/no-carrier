@@ -39,6 +39,9 @@ public final class AgentHubApp {
             if (config.bindAddress().equals(AppConfig.LOOPBACK)) {
                 System.out.println("Console: " + config.bindAddress() + ":" + runtime.port() + "/");
             }
+            if (config.apiProxyBaseUrl() != null) {
+                System.out.println("API proxy: /api -> " + config.apiProxyBaseUrl());
+            }
 
             Runtime.getRuntime().addShutdownHook(new Thread(() -> runtime.close(), "agent-hub-shutdown"));
             new CountDownLatch(1).await();
