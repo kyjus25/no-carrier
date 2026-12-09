@@ -49,8 +49,8 @@ public final class ChannelAccessService implements ChannelAccessPort {
     @Override
     public boolean canPost(final UUID agentId, final String channelId) {
         final var channel = load(channelId);
-        return channel.wasNoError() && !Boolean.TRUE.equals(channel.response().resource().deleted())
-                && allowed(agentId, channel.response(), true);
+        return channel.wasNoError() && !channel.response().resource().isDeleted()
+                && !channel.response().resource().isArchived() && allowed(agentId, channel.response(), true);
     }
 
     @Override
@@ -59,7 +59,8 @@ public final class ChannelAccessService implements ChannelAccessPort {
             return false;
         }
         final var channel = channels.getBySlug(channelSlug);
-        return channel.wasNoError() && allowed(agentId, channel.response(), false);
+        return channel.wasNoError() && !channel.response().resource().isArchived()
+                && allowed(agentId, channel.response(), false);
     }
 
     private ExceptionalResponse<AetherPersisted<ChannelDto>> load(

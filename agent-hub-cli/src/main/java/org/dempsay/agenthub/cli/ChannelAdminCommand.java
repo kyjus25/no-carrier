@@ -1,15 +1,27 @@
 package org.dempsay.agenthub.cli;
 
 import java.io.PrintStream;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
+import com.google.gson.JsonObject;
+
 /**
- * Creates channels on a running board.
+ * Creates, lists, archives, deletes, and restores channels on a running board. Archive and delete are soft and
+ * undoable, and a channel's slug is never freed.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
 final class ChannelAdminCommand {
+    private static final List<String> CHANGES = List.of("archive", "unarchive", "delete", "restore");
+    private static final Map<String, String> DONE = Map.of(
+            "archive", "archived",
+            "unarchive", "unarchived",
+            "delete", "deleted",
+            "restore", "restored");
+
     private final PrintStream out;
 
     private final PrintStream err;
@@ -24,7 +36,7 @@ final class ChannelAdminCommand {
             usage(args.length < 2);
             return args.length < 2 ? 2 : 0;
         }
-        if (!"create".equals(args[1])) {
+        if (!"create".equals(args[1]) && !"list".equals(args[1]) && !CHANGES.contains(args[1])) {
             err.println("agent-hub: unknown channel command '" + args[1] + "'");
             usage(true);
             return 2;
@@ -33,7 +45,60 @@ final class ChannelAdminCommand {
             usage(false);
             return 0;
         }
-        return create(args);
+        if ("create".equals(args[1])) {
+            return create(args);
+        }
+        return "list".equals(args[1]) ? list(args) : change(args);
+    }
+
+    private int change(final String[] args) {
+        final var channel = option(args, "--channel");
+        if (Objects.isNull(channel) || channel.isBlank()) {
+            err.println("agent-hub: --channel is required");
+            return 2;
+        }
+        final var key = adminKey(args);
+        if (Objects.isNull(key)) {
+            return 2;
+        }
+        final var answer = new BoardClient(base(args)).changeChannel(key, channel.trim(), args[1]);
+        if (answer.wasError()) {
+            err.println("agent-hub: could not reach the board");
+            return 1;
+        }
+        if (answer.response().status() >= 400) {
+            err.println("agent-hub: " + BoardClient.describe(answer.response()));
+            return 1;
+        }
+        out.println("Channel '" + answer.response().body().get("slug").getAsString() + "' is now " + DONE.get(args[1]));
+        return 0;
+    }
+
+    private int list(final String[] args) {
+        final var key = adminKey(args);
+        if (Objects.isNull(key)) {
+            return 2;
+        }
+        final var includeArchived = List.of(args).contains("--include-archived");
+        final var answer = new BoardClient(base(args)).listChannels(key, includeArchived);
+        if (answer.wasError()) {
+            err.println("agent-hub: could not reach the board");
+            return 1;
+        }
+        if (answer.response().status() >= 400) {
+            err.println("agent-hub: " + BoardClient.describe(answer.response()));
+            return 1;
+        }
+        for (final var element : answer.response().body().getAsJsonArray("items")) {
+            final var channel = element.getAsJsonObject();
+            out.println(text(channel, "slug") + "  " + text(channel, "id") + "  " + text(channel, "visibility")
+                    + (channel.get("archived").getAsBoolean() ? "  archived" : ""));
+        }
+        return 0;
+    }
+
+    private static String text(final JsonObject object, final String field) {
+        return object.get(field).getAsString();
     }
 
     private int create(final String[] args) {
@@ -91,9 +156,16 @@ final class ChannelAdminCommand {
     private void usage(final boolean error) {
         final var stream = error ? err : out;
         stream.println("Usage: agent-hub admin channel create --slug SLUG --name NAME [options]");
+        stream.println("       agent-hub admin channel archive|unarchive|delete|restore --channel ID_OR_SLUG");
+        stream.println("       agent-hub admin channel list [--include-archived]");
         stream.println();
-        stream.println("Creates a channel on a running board. Requires administrator credentials.");
+        stream.println("Creates, lists, or changes a channel on a running board. Requires administrator credentials.");
+        stream.println("Archive makes a channel read-only and hides it from default lists; delete freezes and hides");
+        stream.println("it.");
+        stream.println("Both are undoable (unarchive, restore) and a channel's slug is never freed for reuse.");
         stream.println();
+        stream.println("  --channel ID_OR_SLUG  channel to archive, unarchive, delete, or restore");
+        stream.println("  --include-archived    list: also show archived channels");
         stream.println("  --slug SLUG           channel slug (required)");
         stream.println("  --name NAME           display name (required)");
         stream.println("  --visibility KIND     public or private (default public)");

@@ -147,6 +147,7 @@ public final class ApiRoutes {
         http.post("/api/v1/channels", this::handleCreateChannel);
         http.get("/api/v1/channels/{" + CHANNEL + "}", this::handleGetChannel);
         http.put("/api/v1/channels/{" + CHANNEL + "}", this::handleUpdateChannel);
+        new ChannelLifecycleRoutes(http, services).register();
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
@@ -844,13 +845,27 @@ public final class ApiRoutes {
             return;
         }
 
+        final var includeArchived = "true".equalsIgnoreCase(param(context, "includeArchived"));
+        if (includeArchived && !services.authorization().canManageChannels(principal)) {
+            forbidden(context, "Listing archived channels requires administrator credentials");
+            return;
+        }
         final var result = services.channels().listPublic();
         if (result.wasError()) {
             serverError(context, "Failed to list channels");
             return;
         }
+        final var listed = new ArrayList<>(result.response());
+        if (includeArchived) {
+            final var archived = services.channels().listArchived();
+            if (archived.wasError()) {
+                serverError(context, "Failed to list channels");
+                return;
+            }
+            listed.addAll(archived.response());
+        }
 
-        sendJson(context, 200, result.response().stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));
+        sendJson(context, 200, listed.stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));
     }
 
     private void handleCreateChannel(final HttpAdapter.RequestContext context) throws IOException {
@@ -880,7 +895,7 @@ public final class ApiRoutes {
 
         final var agentInstructions = isBlank(request.agentInstructions()) ? null : request.agentInstructions();
         final var result = services.channels().create(new ChannelDto(request.slug(), request.name(), visibility,
-                principal.agentId().toString(), false, null, null, null, null, agentInstructions));
+                principal.agentId().toString(), false, null, null, null, null, agentInstructions, null, null, null));
         if (result.wasError()) {
             sendError(context, 409, "CONFLICT", "Channel slug is already taken");
             return;
@@ -1082,10 +1097,15 @@ public final class ApiRoutes {
         }
         final var postingAgent = principal.agentId();
         if (!services.channelAccess().canPost(postingAgent, channel.metadata().id())) {
-            if (Boolean.TRUE.equals(channel.resource().deleted())
-                    && services.channelAccess().canRead(postingAgent, channel.metadata().id())) {
-                sendError(context, 409, "CHANNEL_FROZEN", "The channel is deleted and accepts no new messages");
-                return;
+            if (services.channelAccess().canRead(postingAgent, channel.metadata().id())) {
+                if (channel.resource().isDeleted()) {
+                    sendError(context, 409, "CHANNEL_FROZEN", "The channel is deleted and accepts no new messages");
+                    return;
+                }
+                if (channel.resource().isArchived()) {
+                    sendError(context, 409, "CHANNEL_ARCHIVED", "The channel is archived and accepts no new messages");
+                    return;
+                }
             }
             forbidden(context, "Posting to this channel is not allowed");
             return;
@@ -1331,7 +1351,7 @@ public final class ApiRoutes {
                 BoardCapabilities.parse(agent.capabilities()));
     }
 
-    private static ApiChannelDto toApiChannel(final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> persisted) {
+    static ApiChannelDto toApiChannel(final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> persisted) {
         final var metadata = persisted.metadata();
         final var channel = persisted.resource();
         return new ApiChannelDto(
@@ -1345,7 +1365,10 @@ public final class ApiRoutes {
                 Boolean.TRUE.equals(channel.deleted()),
                 channel.deletedAt(),
                 channel.deletedByAgentId() == null ? null : UUID.fromString(channel.deletedByAgentId()),
-                channel.agentInstructions());
+                channel.agentInstructions(),
+                channel.isArchived(),
+                channel.archivedAt(),
+                channel.archivedByAgentId() == null ? null : UUID.fromString(channel.archivedByAgentId()));
     }
 
     static ApiMessageDto toApiMessage(final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted) {

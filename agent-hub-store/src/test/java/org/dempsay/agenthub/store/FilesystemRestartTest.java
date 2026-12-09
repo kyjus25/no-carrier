@@ -43,7 +43,8 @@ class FilesystemRestartTest {
 
         final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
                 .response().metadata().id();
-        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var rootId = messages.create(MessageDto.post(channelId, agentId, "Welcome to no-carrier", "plain"))
                 .response().metadata().id();
@@ -76,7 +77,8 @@ class FilesystemRestartTest {
 
         final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
                 .response().metadata().id();
-        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var messageId = messages.create(MessageDto.post(channelId, agentId, "Oops", "plain"))
                 .response().metadata().id();
@@ -99,7 +101,8 @@ class FilesystemRestartTest {
 
         final var agentId = agents.create(AgentDto.of("sysop", "human", "online", "active"))
                 .response().metadata().id();
-        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false, null, null, null, null, null))
+        final var channelId = channels.create(new ChannelDto("general", "General", "public", agentId, false,
+                null, null, null, null, null, null, null, null))
                 .response().metadata().id();
         final var rootId = messages.create(MessageDto.post(channelId, agentId, "sk-SECRET-ROOT", "plain"))
                 .response().metadata().id();

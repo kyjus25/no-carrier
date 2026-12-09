@@ -1,7 +1,10 @@
 package org.dempsay.agenthub.core.service;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.dempsay.aether.api.access.AetherPrincipal;
@@ -10,6 +13,7 @@ import org.dempsay.aether.api.store.UpdateOptions;
 import org.dempsay.agenthub.api.model.ChannelDto;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.core.port.ChannelPort;
+import org.dempsay.agenthub.core.port.Outcome;
 import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 
 /**
@@ -19,6 +23,10 @@ import org.dempsay.utils.exceptional.api.ExceptionalResponse;
  * @since 1.0.0
  */
 public class ChannelService implements ChannelPort {
+    private static final String NOT_FOUND = "NOT_FOUND";
+    private static final String CONFLICT = "CONFLICT";
+    private static final String INTERNAL = "INTERNAL";
+
     private final ChannelDtoStore store;
 
     public ChannelService(final ChannelDtoStore store) {
@@ -86,7 +94,7 @@ public class ChannelService implements ChannelPort {
         }
         return ExceptionalResponse.success(response.response().stream()
             .filter(c -> "public".equals(c.resource().visibility()))
-            .filter(c -> !Boolean.TRUE.equals(c.resource().deleted()))
+            .filter(c -> !c.resource().isDeleted() && !c.resource().isArchived())
             .collect(Collectors.toList()));
     }
 
@@ -97,7 +105,18 @@ public class ChannelService implements ChannelPort {
             return ExceptionalResponse.failure();
         }
         return ExceptionalResponse.success(response.response().stream()
-            .filter(c -> !Boolean.TRUE.equals(c.resource().deleted()))
+            .filter(c -> !c.resource().isDeleted() && !c.resource().isArchived())
+            .collect(Collectors.toList()));
+    }
+
+    @Override
+    public ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listArchived() {
+        final var response = store.list((final var e) -> { }, AetherPrincipal.system());
+        if (response.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(response.response().stream()
+            .filter((final var c) -> !c.resource().isDeleted() && c.resource().isArchived())
             .collect(Collectors.toList()));
     }
 
@@ -119,7 +138,10 @@ public class ChannelService implements ChannelPort {
                 channel.deletedByAgentId(),
                 channel.restoredAt(),
                 channel.restoredByAgentId(),
-                channel.agentInstructions());
+                channel.agentInstructions(),
+                channel.archived(),
+                channel.archivedAt(),
+                channel.archivedByAgentId());
 
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
@@ -149,7 +171,10 @@ public class ChannelService implements ChannelPort {
                 channel.deletedByAgentId(),
                 channel.restoredAt(),
                 channel.restoredByAgentId(),
-                agentInstructions);
+                agentInstructions,
+                channel.archived(),
+                channel.archivedAt(),
+                channel.archivedByAgentId());
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
         if (updateResponse.wasNoError()) {
@@ -176,7 +201,10 @@ public class ChannelService implements ChannelPort {
                 deletedByAgentId,
                 null,
                 null,
-                channel.agentInstructions());
+                channel.agentInstructions(),
+                channel.archived(),
+                channel.archivedAt(),
+                channel.archivedByAgentId());
 
         final var updateResponse = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
                 updated, response.response().metadata().version(), UpdateOptions.defaults());
@@ -185,5 +213,53 @@ public class ChannelService implements ChannelPort {
         } else {
             return ExceptionalResponse.failure();
         }
+    }
+
+    @Override
+    public Outcome<AetherPersisted<ChannelDto>> archive(final UUID channelId, final String archivedByAgentId,
+            final String archivedAt) {
+        return transition(channelId, (final ChannelDto channel) -> {
+            if (channel.isDeleted()) {
+                return "The channel is deleted";
+            }
+            return channel.isArchived() ? "The channel is already archived" : null;
+        }, (final ChannelDto channel) -> channel.archive(archivedAt, archivedByAgentId));
+    }
+
+    @Override
+    public Outcome<AetherPersisted<ChannelDto>> unarchive(final UUID channelId) {
+        return transition(channelId, (final ChannelDto channel) -> {
+            if (channel.isDeleted()) {
+                return "The channel is deleted";
+            }
+            return channel.isArchived() ? null : "The channel is not archived";
+        }, ChannelDto::unarchive);
+    }
+
+    @Override
+    public Outcome<AetherPersisted<ChannelDto>> restore(final UUID channelId, final String restoredByAgentId,
+            final String restoredAt) {
+        return transition(channelId, (final ChannelDto channel) ->
+                channel.isDeleted() ? null : "The channel is not deleted",
+                (final ChannelDto channel) -> channel.restore(restoredAt, restoredByAgentId));
+    }
+
+    private Outcome<AetherPersisted<ChannelDto>> transition(final UUID channelId,
+            final Function<ChannelDto, String> conflict, final UnaryOperator<ChannelDto> change) {
+        final var response = store.read(e -> { }, AetherPrincipal.system(), channelId.toString());
+        if (response.wasError()) {
+            return Outcome.fail(NOT_FOUND, "Channel not found");
+        }
+        final var problem = conflict.apply(response.response().resource());
+        if (Objects.nonNull(problem)) {
+            return Outcome.fail(CONFLICT, problem);
+        }
+        final var updated = store.update(e -> { }, AetherPrincipal.system(), channelId.toString(),
+                change.apply(response.response().resource()), response.response().metadata().version(),
+                UpdateOptions.defaults());
+        if (updated.wasError()) {
+            return Outcome.fail(INTERNAL, "Failed to update the channel");
+        }
+        return Outcome.ok(updated.response());
     }
 }

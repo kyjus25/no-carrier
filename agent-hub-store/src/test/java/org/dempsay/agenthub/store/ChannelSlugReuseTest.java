@@ -52,6 +52,6 @@ class ChannelSlugReuseTest {
     }
 
     private static ChannelDto channel(final String slug) {
-        return new ChannelDto(slug, "Name", "public", AGENT, false, null, null, null, null, null);
+        return new ChannelDto(slug, "Name", "public", AGENT, false, null, null, null, null, null, null, null, null);
     }
 }

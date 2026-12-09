@@ -25,7 +25,7 @@ public interface ChannelAccessPort {
     boolean canRead(UUID agentId, String channelId);
 
     /**
-     * Reports whether the agent may post or reply to a channel now. A deleted channel is frozen.
+     * Reports whether the agent may post or reply to a channel now. A deleted or archived channel is frozen.
      *
      * @param agentId agent metadata id
      * @param channelId channel metadata id
@@ -37,8 +37,8 @@ public interface ChannelAccessPort {
      * Reports whether a wake about a channel may still be delivered to the agent.
      *
      * @param agentId agent metadata id
-     * @param channelSlug slug of the live channel the wake is about
-     * @return true when the agent is active and may read the live channel
+     * @param channelSlug slug of the channel the wake is about
+     * @return true when the agent is active, the channel is neither deleted nor archived, and the agent may read it
      */
     boolean canBeWoken(UUID agentId, String channelSlug);
 }

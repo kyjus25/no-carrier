@@ -8,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -258,6 +259,34 @@ final class BoardClient {
     }
 
     /**
+     * Archives, unarchives, deletes, or restores a channel. Delete is soft and every change is undoable.
+     *
+     * @param adminKey administrator key
+     * @param channel channel id or slug
+     * @param action {@code archive}, {@code unarchive}, {@code delete}, or {@code restore}
+     * @return the board's answer, which is the channel
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> changeChannel(final String adminKey, final String channel, final String action) {
+        if ("delete".equals(action)) {
+            return exchange("DELETE", "/api/v1/channels/" + channel, adminKey, null);
+        }
+        return exchange("POST", "/api/v1/channels/" + channel + "/" + action, adminKey, null);
+    }
+
+    /**
+     * Lists channels.
+     *
+     * @param adminKey administrator key
+     * @param includeArchived whether archived channels are included
+     * @return the board's answer, whose {@code items} array holds the channels
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listChannels(final String adminKey, final boolean includeArchived) {
+        return exchange("GET", "/api/v1/channels" + (includeArchived ? "?includeArchived=true" : ""), adminKey, null);
+    }
+
+    /**
      * Replaces an agent's board capability grants.
      *
      * @param adminKey administrator key
@@ -371,13 +400,22 @@ final class BoardClient {
             return ExceptionalResponse.failure();
         }
         final var http = response.response();
-        final ExceptionalResponse<JsonObject> parsed = ExceptionalSupplier.of(() ->
-                JsonParser.parseString(http.body()).getAsJsonObject()).execute();
+        final ExceptionalResponse<JsonObject> parsed = ExceptionalSupplier.of(() -> asObject(
+                JsonParser.parseString(http.body()))).execute();
         if (parsed.wasError()) {
             return ExceptionalResponse.failure();
         }
         parsed.response().remove("wakeKey");
         return ExceptionalResponse.success(new HttpJson(http.statusCode(), parsed.response()));
+    }
+
+    private static JsonObject asObject(final JsonElement element) {
+        if (element.isJsonArray()) {
+            final var wrapped = new JsonObject();
+            wrapped.add("items", element.getAsJsonArray());
+            return wrapped;
+        }
+        return element.getAsJsonObject();
     }
 
     static WakeView wakeView(final JsonObject body) {

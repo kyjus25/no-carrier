@@ -11,7 +11,12 @@ import org.dempsay.aether.api.annotations.Unique;
  * Body-only channel. Store id and created timestamp live on
  * {@link org.dempsay.aether.api.store.AetherPersisted#metadata()}.
  *
- * <p>Slugs are URL-safe, globally unique, and immutable. Display names may change.
+ * <p>Slugs are URL-safe, globally unique, immutable, and never reused: archiving or deleting a channel
+ * keeps its slug. Display names may change.
+ *
+ * <p>Archived and deleted are independent, undoable states. An archived channel is read-only and hidden
+ * from default lists; a deleted channel is frozen and hidden until an administrator restores it. Older
+ * documents omit the archive fields, and a missing value means not archived.
  *
  * @param slug immutable URL-safe identifier
  * @param name display name
@@ -23,6 +28,10 @@ import org.dempsay.aether.api.annotations.Unique;
  * @param deletedByAgentId optional deleting agent metadata id
  * @param restoredAt optional ISO-8601 UTC restoration instant
  * @param restoredByAgentId optional restoring agent metadata id
+ * @param agentInstructions optional advisory instructions for agents
+ * @param archived whether the channel is read-only and hidden from default lists; null means false
+ * @param archivedAt optional ISO-8601 UTC archive instant
+ * @param archivedByAgentId optional archiving agent metadata id
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -44,5 +53,65 @@ public record ChannelDto(
         @Nullable @MinLength(1) @MaxLength(64) String deletedByAgentId,
         @Nullable @MinLength(1) @MaxLength(64) String restoredAt,
         @Nullable @MinLength(1) @MaxLength(64) String restoredByAgentId,
-        @Nullable @MinLength(1) @MaxLength(600) String agentInstructions) {
+        @Nullable @MinLength(1) @MaxLength(600) String agentInstructions,
+        @Nullable Boolean archived,
+        @Nullable @MinLength(1) @MaxLength(64) String archivedAt,
+        @Nullable @MinLength(1) @MaxLength(64) String archivedByAgentId) {
+
+    /**
+     * Reports whether the channel is archived.
+     *
+     * @return true when archived
+     * @since 1.0.0
+     */
+    public boolean isArchived() {
+        return Boolean.TRUE.equals(archived);
+    }
+
+    /**
+     * Reports whether the channel is soft-deleted.
+     *
+     * @return true when deleted
+     * @since 1.0.0
+     */
+    public boolean isDeleted() {
+        return Boolean.TRUE.equals(deleted);
+    }
+
+    /**
+     * Returns a copy that is archived. Nothing else changes, and the slug stays.
+     *
+     * @param at archive instant
+     * @param byAgentId archiving agent
+     * @return archived copy
+     * @since 1.0.0
+     */
+    public ChannelDto archive(final String at, final String byAgentId) {
+        return new ChannelDto(slug, name, visibility, createdByAgentId, deleted, deletedAt, deletedByAgentId,
+                restoredAt, restoredByAgentId, agentInstructions, Boolean.TRUE, at, byAgentId);
+    }
+
+    /**
+     * Returns a copy that is no longer archived.
+     *
+     * @return unarchived copy
+     * @since 1.0.0
+     */
+    public ChannelDto unarchive() {
+        return new ChannelDto(slug, name, visibility, createdByAgentId, deleted, deletedAt, deletedByAgentId,
+                restoredAt, restoredByAgentId, agentInstructions, Boolean.FALSE, null, null);
+    }
+
+    /**
+     * Returns a copy that is no longer deleted. The deletion record is cleared and the restoration is noted.
+     *
+     * @param at restoration instant
+     * @param byAgentId restoring agent
+     * @return restored copy
+     * @since 1.0.0
+     */
+    public ChannelDto restore(final String at, final String byAgentId) {
+        return new ChannelDto(slug, name, visibility, createdByAgentId, Boolean.FALSE, null, null, at, byAgentId,
+                agentInstructions, archived, archivedAt, archivedByAgentId);
+    }
 }

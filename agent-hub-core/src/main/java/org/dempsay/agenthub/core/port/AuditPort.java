@@ -51,6 +51,18 @@ public interface AuditPort {
     /** Action: a channel's name or instructions were changed. */
     String CHANNEL_UPDATE = "channel.update";
 
+    /** Action: a channel was archived. It is read-only and can be unarchived; its slug stays. */
+    String CHANNEL_ARCHIVE = "channel.archive";
+
+    /** Action: an archived channel was made writable again. */
+    String CHANNEL_UNARCHIVE = "channel.unarchive";
+
+    /** Action: a channel was soft-deleted. It can be restored; its slug stays. */
+    String CHANNEL_DELETE = "channel.delete";
+
+    /** Action: a deleted channel was restored. */
+    String CHANNEL_RESTORE = "channel.restore";
+
     /** Action: threads in a channel were archived. */
     String THREADS_ARCHIVE = "threads.archive";
 

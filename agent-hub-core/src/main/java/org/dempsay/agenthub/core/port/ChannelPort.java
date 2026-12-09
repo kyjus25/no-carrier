@@ -51,20 +51,28 @@ public interface ChannelPort {
     ExceptionalResponse<AetherPersisted<ChannelDto>> getBySlugAny(String slug);
 
     /**
-     * List all public channels.
+     * List all public channels that are neither deleted nor archived.
      *
      * @return list of channels with metadata
      */
     ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listPublic();
 
     /**
-     * List all non-deleted channels (public and private). Callers must enforce
+     * List all channels (public and private) that are neither deleted nor archived. Callers must enforce
      * {@link AuthorizationPort#canAccessChannel(AuthPrincipal, String, boolean)}.
      *
      * @return list of active channels with metadata
      * @since 1.0.0
      */
     ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listActive();
+
+    /**
+     * List archived channels that are not deleted, public and private. For administrators.
+     *
+     * @return list of archived channels with metadata
+     * @since 1.0.0
+     */
+    ExceptionalResponse<List<AetherPersisted<ChannelDto>>> listArchived();
 
     /**
      * Update channel display name.
@@ -85,7 +93,8 @@ public interface ChannelPort {
     ExceptionalResponse<AetherPersisted<ChannelDto>> updateAgentInstructions(UUID channelId, String agentInstructions);
 
     /**
-     * Soft-delete a channel.
+     * Soft-delete a channel. The slug stays with the channel and is never reused. An archived channel keeps
+     * its archive state, so {@link #restore} brings back exactly what was there.
      *
      * @param channelId channel metadata id
      * @param deletedByAgentId deleting agent metadata id
@@ -93,4 +102,37 @@ public interface ChannelPort {
      * @return updated channel with metadata or failure
      */
     ExceptionalResponse<AetherPersisted<ChannelDto>> delete(UUID channelId, String deletedByAgentId, String deletedAt);
+
+    /**
+     * Archive a channel: it becomes read-only and drops out of default lists. The slug stays.
+     *
+     * @param channelId channel metadata id
+     * @param archivedByAgentId archiving agent metadata id
+     * @param archivedAt archive timestamp
+     * @return the archived channel, {@code NOT_FOUND}, or {@code CONFLICT} when it is deleted or already archived
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<ChannelDto>> archive(final UUID channelId, final String archivedByAgentId,
+            final String archivedAt);
+
+    /**
+     * Undo {@link #archive}.
+     *
+     * @param channelId channel metadata id
+     * @return the channel, {@code NOT_FOUND}, or {@code CONFLICT} when it is deleted or not archived
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<ChannelDto>> unarchive(final UUID channelId);
+
+    /**
+     * Undo {@link #delete}. The slug was never released, so nothing can have taken it.
+     *
+     * @param channelId channel metadata id
+     * @param restoredByAgentId restoring agent metadata id
+     * @param restoredAt restoration timestamp
+     * @return the channel, {@code NOT_FOUND}, or {@code CONFLICT} when it is not deleted
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<ChannelDto>> restore(final UUID channelId, final String restoredByAgentId,
+            final String restoredAt);
 }
