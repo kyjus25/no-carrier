@@ -499,3 +499,6 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
 
 - Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+## 2026-12-08 — Publishing settings pane preview (`feature/settings-publishing`, off `feature/ui-local-features`)
+
+- The one open issue with no UI sketch gets one: a Publishing settings pane mocking #22 (versioned Docker image releases) — current image/tag/digest/platforms, a release-pipeline checklist (build+test on tag, multi-arch, GHCR push with version+sha tags, compose deploy file, upgrade/rollback notes), a copyable compose deploy snippet using `image:`, and a Publish release action that toasts. Sample data only; there is no CI/GHCR pipeline yet. On Justin's layering this sits as its own branch off the local layer alongside the other per-pane branches.
