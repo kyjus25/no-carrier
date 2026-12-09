@@ -11,15 +11,13 @@ issue #22:
    `docker buildx`.
 3. **Docker Hub, not GHCR.** Tagged images go to Docker Hub, under Shawn's Docker Hub
    account, signed in on the Mac Studio.
-4. **Repository name `no-carrier`:** `<dockerhub-user>/no-carrier`.
+4. **Repository name `no-carrier`:** `sdempsay/no-carrier`.
 
 The `Dockerfile` is runtime-only. It compiles nothing and only copies in the pre-built exec
 jars, so the Maven build always runs first.
 
-Placeholders used below:
+Variables used below:
 
-- `<dockerhub-user>`: Shawn's Docker Hub username or namespace. It is not recorded in the repo.
-- `<github-username>`: the GitHub login that owns the `read:packages` token.
 - `NO_CARRIER_VERSION`: a Compose variable chosen for this document. It picks the image tag
   on the target host and is not an application setting.
 
@@ -48,7 +46,7 @@ username and a **classic** personal access token with the `read:packages` scope:
   <servers>
     <server>
       <id>github</id>
-      <username><github-username></username>
+      <username>sdempsay</username>
       <password>YOUR_CLASSIC_PAT_WITH_read:packages</password>
     </server>
   </servers>
@@ -112,20 +110,20 @@ without the exec jars the `COPY` steps fail.
 ```bash
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
-  -t <dockerhub-user>/no-carrier:"$VERSION" \
-  -t <dockerhub-user>/no-carrier:latest \
+  -t sdempsay/no-carrier:"$VERSION" \
+  -t sdempsay/no-carrier:latest \
   --push .
 ```
 
 Issue #22 also proposes a git-sha tag. To add one, append
-`-t <dockerhub-user>/no-carrier:"$VERSION-$(git rev-parse --short HEAD)"`.
+`-t sdempsay/no-carrier:"$VERSION-$(git rev-parse --short HEAD)"`.
 
 ---
 
 ## 3. Check the pushed image
 
 ```bash
-docker buildx imagetools inspect <dockerhub-user>/no-carrier:"$VERSION"
+docker buildx imagetools inspect sdempsay/no-carrier:"$VERSION"
 ```
 
 The manifest list should include both `linux/amd64` and `linux/arm64`. Attestation entries
@@ -134,9 +132,9 @@ The manifest list should include both `linux/amd64` and `linux/arm64`. Attestati
 Check that no secret is baked into the layers:
 
 ```bash
-docker buildx imagetools inspect <dockerhub-user>/no-carrier:"$VERSION" --raw
-docker history --no-trunc <dockerhub-user>/no-carrier:"$VERSION"
-docker image inspect <dockerhub-user>/no-carrier:"$VERSION" --format '{{json .Config.Env}}'
+docker buildx imagetools inspect sdempsay/no-carrier:"$VERSION" --raw
+docker history --no-trunc sdempsay/no-carrier:"$VERSION"
+docker image inspect sdempsay/no-carrier:"$VERSION" --format '{{json .Config.Env}}'
 ```
 
 None of these should show an administrator key, an agent key, or a wake secret.
@@ -154,7 +152,7 @@ deployed host, use a compose file with `image:` pointing at Docker Hub. Save thi
 ```yaml
 services:
   agent-hub:
-    image: <dockerhub-user>/no-carrier:${NO_CARRIER_VERSION:?set NO_CARRIER_VERSION to the release version}
+    image: sdempsay/no-carrier:${NO_CARRIER_VERSION:?set NO_CARRIER_VERSION to the release version}
     container_name: agent-hub
     ports:
       # Loopback by default. See the no-TLS warning below before changing it.
@@ -277,7 +275,6 @@ change the `Dockerfile` or the `README.md`.**
 
 ## Not decided yet
 
-- **Shawn's Docker Hub username.** It is written as `<dockerhub-user>` everywhere.
 - **Release script.** Issue #22 proposes a release script for the Mac Studio. It does not
   exist yet, so this document gives the commands by hand.
 - **Server-side admin key secret.** Issue #22 says the admin key is "provided as a
