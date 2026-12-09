@@ -83,7 +83,7 @@ public class BearerAuthService implements BearerAuthPort {
         }
 
         var cred = matched.resource();
-        final var principal = principalFor(cred);
+        final var principal = principalFor(matched.metadata().id(), cred);
         if (principal == null) {
             return ExceptionalResponse.failure();
         }
@@ -111,10 +111,10 @@ public class BearerAuthService implements BearerAuthPort {
         if (!"active".equals(cred.state()) || !Objects.equals(cached.keyHash(), cred.keyHash())) {
             return null;
         }
-        return principalFor(cred);
+        return principalFor(cached.credentialId(), cred);
     }
 
-    private AuthPrincipal principalFor(final AgentCredentialDto cred) {
+    private AuthPrincipal principalFor(final String credentialId, final AgentCredentialDto cred) {
         final var agentResponse = agentStore.read(e -> { }, AetherPrincipal.system(), cred.agentId());
         if (!agentResponse.wasNoError()) {
             return null;
@@ -123,7 +123,8 @@ public class BearerAuthService implements BearerAuthPort {
         if (!"active".equals(agent.lifecycleState())) {
             return null;
         }
-        return new AuthPrincipal(UUID.fromString(cred.agentId()), "admin".equalsIgnoreCase(agent.name()));
+        return new AuthPrincipal(UUID.fromString(cred.agentId()), "admin".equalsIgnoreCase(agent.name()),
+                credentialId);
     }
 
     private AetherPersisted<AgentCredentialDto> rehash(final AetherPersisted<AgentCredentialDto> matched,

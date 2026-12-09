@@ -17,6 +17,9 @@ public interface ChannelPort {
     /**
      * Create a new public channel.
      *
+     * <p>Slugs are never reused: creation fails when any channel, including a deleted or archived one,
+     * has ever held {@code dto.slug()}.
+     *
      * @param dto channel data
      * @return created channel with metadata or failure
      */
@@ -37,6 +40,15 @@ public interface ChannelPort {
      * @return channel with metadata or failure
      */
     ExceptionalResponse<AetherPersisted<ChannelDto>> getBySlug(String slug);
+
+    /**
+     * Get a channel by slug, including a soft-deleted one. A slug belongs to its channel for good.
+     *
+     * @param slug channel slug
+     * @return channel with metadata or failure when no channel ever held the slug
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<ChannelDto>> getBySlugAny(String slug);
 
     /**
      * List all public channels.

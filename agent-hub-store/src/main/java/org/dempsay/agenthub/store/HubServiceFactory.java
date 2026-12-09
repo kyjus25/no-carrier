@@ -9,6 +9,7 @@ import java.time.Clock;
 import org.dempsay.agenthub.api.model.AgentCredentialDtoStore;
 import org.dempsay.agenthub.api.model.ArchiveAuditDtoStore;
 import org.dempsay.agenthub.api.model.AgentDtoStore;
+import org.dempsay.agenthub.api.model.AuditEntryDtoStore;
 import org.dempsay.agenthub.api.model.ChannelDtoStore;
 import org.dempsay.agenthub.api.model.HubSettingsDtoStore;
 import org.dempsay.agenthub.api.model.MessageDtoStore;
@@ -18,9 +19,11 @@ import org.dempsay.agenthub.core.service.AgentRegistryService;
 import org.dempsay.agenthub.core.service.ArchiveService;
 import org.dempsay.agenthub.core.service.IndexedMessageAccess;
 import org.dempsay.agenthub.core.service.MemoryMessageVisibilityIndex;
+import org.dempsay.agenthub.core.service.AuditService;
 import org.dempsay.agenthub.core.service.AuthorizationService;
 import org.dempsay.agenthub.core.service.BearerAuthService;
 import org.dempsay.agenthub.core.service.BootstrapCredentialService;
+import org.dempsay.agenthub.core.service.ChannelAccessService;
 import org.dempsay.agenthub.core.service.ChannelService;
 import org.dempsay.agenthub.core.service.CredentialServiceImpl;
 import org.dempsay.agenthub.core.service.MessageService;
@@ -30,6 +33,7 @@ import org.dempsay.agenthub.core.port.NotificationPort;
 import org.dempsay.agenthub.store.fs.FsAgentCredentialDtoStore;
 import org.dempsay.agenthub.store.fs.FsArchiveAuditDtoStore;
 import org.dempsay.agenthub.store.fs.FsAgentDtoStore;
+import org.dempsay.agenthub.store.fs.FsAuditEntryDtoStore;
 import org.dempsay.agenthub.store.fs.FsChannelDtoStore;
 import org.dempsay.agenthub.store.fs.FsHubSettingsDtoStore;
 import org.dempsay.agenthub.store.fs.FsMessageDtoStore;
@@ -38,6 +42,7 @@ import org.dempsay.agenthub.store.hash.Pbkdf2CredentialHasher;
 import org.dempsay.agenthub.store.memory.MemoryAgentCredentialDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryArchiveAuditDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryAgentDtoStore;
+import org.dempsay.agenthub.store.memory.MemoryAuditEntryDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryChannelDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryHubSettingsDtoStore;
 import org.dempsay.agenthub.store.memory.MemoryMessageDtoStore;
@@ -87,6 +92,9 @@ public final class HubServiceFactory {
         final ArchiveAuditDtoStore auditStore = persistent
                 ? new FsArchiveAuditDtoStore(dataDir)
                 : new MemoryArchiveAuditDtoStore();
+        final AuditEntryDtoStore auditEntryStore = persistent
+                ? new FsAuditEntryDtoStore(dataDir)
+                : new MemoryAuditEntryDtoStore();
         final var index = persistent
                 ? new FilesystemMessageVisibilityIndex(dataDir)
                 : new MemoryMessageVisibilityIndex();
@@ -113,9 +121,11 @@ public final class HubServiceFactory {
                 authorization,
                 notifications,
                 new BootstrapCredentialService(agents, credentials),
-                new WakeSettingsService(agents, settingsStore),
+                new WakeSettingsService(agents, settingsStore, channels),
                 new ReadCursorService(readCursorStore, messagesAccess, channels, authorization),
-                new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()));
+                new ArchiveService(messagesAccess, channels, agents, auditStore, authorization, Clock.systemUTC()),
+                new AuditService(auditEntryStore),
+                new ChannelAccessService(channels, agents, authorization));
     }
 
     private static void createDirectories(final Path dataDir) {

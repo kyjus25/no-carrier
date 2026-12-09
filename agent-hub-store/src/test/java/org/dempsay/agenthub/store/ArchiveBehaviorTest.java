@@ -263,7 +263,7 @@ class ArchiveBehaviorTest {
 
     private static AgentDto agent(final String name) {
         return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
 
     private static final class MutableClock extends Clock {

@@ -27,6 +27,11 @@ public class ChannelService implements ChannelPort {
 
     @Override
     public ExceptionalResponse<AetherPersisted<ChannelDto>> create(final ChannelDto dto) {
+        final var existing = store.list((final var e) -> { }, AetherPrincipal.system());
+        if (existing.wasError()
+                || existing.response().stream().anyMatch((final var c) -> dto.slug().equals(c.resource().slug()))) {
+            return ExceptionalResponse.failure();
+        }
         final var response = store.create(e -> { }, AetherPrincipal.system(), dto);
         if (response.wasNoError()) {
             return ExceptionalResponse.success(response.response());
@@ -58,6 +63,19 @@ public class ChannelService implements ChannelPort {
         } else {
             return ExceptionalResponse.failure();
         }
+    }
+
+    @Override
+    public ExceptionalResponse<AetherPersisted<ChannelDto>> getBySlugAny(final String slug) {
+        final var response = store.list((final var e) -> { }, AetherPrincipal.system());
+        if (response.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return response.response().stream()
+                .filter((final var c) -> slug.equals(c.resource().slug()))
+                .findFirst()
+                .map(ExceptionalResponse::success)
+                .orElse(ExceptionalResponse.failure());
     }
 
     @Override

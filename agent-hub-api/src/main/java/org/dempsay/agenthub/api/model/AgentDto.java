@@ -34,6 +34,9 @@ import org.dempsay.aether.api.annotations.RegexMatch;
  * @param capabilities optional comma-separated board grants such as {@code archive};
  *     null means none. This is an authorization list on the agent, distinct from
  *     descriptive capability claims, which do not grant access
+ * @param wakeChannelIds optional comma-separated channel metadata ids that use the same wake rule
+ *     as the home channel. This is the authoritative extra-channel list; slugs are accepted at the
+ *     edges and resolved to ids. Null on documents written before the field existed
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -63,7 +66,8 @@ public record AgentDto(
         @Nullable @MaxLength(512) String wakeChannelSlugs,
         @Nullable Integer wakeCooldownSeconds,
         @Nullable Long wakeSeq,
-        @Nullable @MaxLength(512) String capabilities) {
+        @Nullable @MaxLength(512) String capabilities,
+        @Nullable @MaxLength(16384) String wakeChannelIds) {
 
     /**
      * Returns a copy with a new lifecycle state. Wake settings and sequence are kept.
@@ -74,7 +78,7 @@ public record AgentDto(
     public AgentDto withLifecycle(final String newLifecycleState) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 newLifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                capabilities);
+                capabilities, wakeChannelIds);
     }
 
     /**
@@ -87,7 +91,7 @@ public record AgentDto(
     public AgentDto withStatus(final String newDeclaredStatus, final String newLastSeenAt) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, newDeclaredStatus, newLastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                capabilities);
+                capabilities, wakeChannelIds);
     }
 
     /**
@@ -120,7 +124,7 @@ public record AgentDto(
             final String newWakeChannelSlugs, final Integer newWakeCooldownSeconds) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, newWakeUrl, newWakeKey, newWakeHeaderName, newWakeChannelSlugs,
-                newWakeCooldownSeconds, wakeSeq, capabilities);
+                newWakeCooldownSeconds, wakeSeq, capabilities, wakeChannelIds);
     }
 
     /**
@@ -133,7 +137,7 @@ public record AgentDto(
     public AgentDto withWakeSeq(final long newWakeSeq) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, newWakeSeq,
-                capabilities);
+                capabilities, wakeChannelIds);
     }
 
     /**
@@ -156,6 +160,20 @@ public record AgentDto(
     public AgentDto withCapabilities(final String newCapabilities) {
         return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
                 lifecycleState, wakeUrl, wakeKey, wakeHeaderName, wakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
-                newCapabilities);
+                newCapabilities, wakeChannelIds);
+    }
+
+    /**
+     * Returns a copy with replacement extra wake channels. All other fields are kept.
+     *
+     * @param newWakeChannelIds comma-separated channel ids, or null
+     * @param newWakeChannelSlugs comma-separated legacy slugs that could not be resolved to an id, or null
+     * @return copy
+     * @since 1.0.0
+     */
+    public AgentDto withWakeChannels(final String newWakeChannelIds, final String newWakeChannelSlugs) {
+        return new AgentDto(name, kind, ownerAgentId, provider, model, endpoint, declaredStatus, lastSeenAt,
+                lifecycleState, wakeUrl, wakeKey, wakeHeaderName, newWakeChannelSlugs, wakeCooldownSeconds, wakeSeq,
+                capabilities, newWakeChannelIds);
     }
 }

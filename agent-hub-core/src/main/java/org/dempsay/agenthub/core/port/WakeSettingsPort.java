@@ -104,4 +104,16 @@ public interface WakeSettingsPort {
      * @return delivery material, or empty
      */
     Optional<WakeCredentials> credentials(UUID agentId);
+
+    /**
+     * Moves every agent's stored extra wake channel slugs to channel ids.
+     *
+     * <p>Idempotent: a slug that resolves is stored by id and removed from the slug list, so a second
+     * run finds nothing to do. A slug that names no channel stays in the slug list and is logged.
+     * Slugs are never reused, so resolving a slug of a deleted channel is safe.
+     *
+     * @return what was migrated and what was left, or failure when the agent store cannot be read
+     * @since 1.0.0
+     */
+    ExceptionalResponse<WakeMigrationReport> migrateChannelKeys();
 }

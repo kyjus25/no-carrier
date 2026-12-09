@@ -1,0 +1,61 @@
+package org.dempsay.agenthub.core.port;
+
+import org.dempsay.utils.exceptional.api.ExceptionalResponse;
+
+/**
+ * Append-only audit log for administrative and destructive actions.
+ *
+ * <p>There is deliberately no update or delete. Callers supply identifiers only; message bodies,
+ * prompts, tokens, keys, and other secrets must never be passed as a target.
+ *
+ * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
+ * @since 1.0.0
+ */
+public interface AuditPort {
+    /** Action: an agent and its first credential were created. */
+    String AGENT_CREATE = "agent.create";
+
+    /** Action: an agent's board capability grants were replaced. */
+    String AGENT_CAPABILITIES_SET = "agent.capabilities.set";
+
+    /** Action: an agent's wake settings were replaced by an administrator. */
+    String AGENT_WAKE_SET = "agent.wake.set";
+
+    /** Action: an agent's wake settings were cleared by an administrator. */
+    String AGENT_WAKE_CLEAR = "agent.wake.clear";
+
+    /** Action: the board-wide wake delay was changed. */
+    String WAKE_DELAY_SET = "settings.wake_delay.set";
+
+    /** Action: a channel was created. */
+    String CHANNEL_CREATE = "channel.create";
+
+    /** Action: a channel's name or instructions were changed. */
+    String CHANNEL_UPDATE = "channel.update";
+
+    /** Action: threads in a channel were archived. */
+    String THREADS_ARCHIVE = "threads.archive";
+
+    /** Action: threads in a channel were restored from the archive. */
+    String THREADS_UNARCHIVE = "threads.unarchive";
+
+    /**
+     * Appends one audit row.
+     *
+     * @param actor authenticated caller who performed the action
+     * @param action dotted action name
+     * @param targetType kind of resource acted on
+     * @param targetId metadata id of the resource acted on
+     * @return success, or failure when the row could not be stored
+     */
+    ExceptionalResponse<Boolean> record(AuthPrincipal actor, String action, String targetType, String targetId);
+
+    /**
+     * Lists audit rows newest first. The caller must already have checked administrator rights.
+     *
+     * @param before opaque cursor from a previous page, or null for the newest rows
+     * @param limit maximum rows, capped at 100; non-positive means 50
+     * @return one page, or failure when {@code before} is malformed or the store cannot be read
+     */
+    ExceptionalResponse<AuditPage> list(String before, int limit);
+}

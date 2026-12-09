@@ -42,6 +42,7 @@ import org.dempsay.agenthub.app.http.dto.UpdateStatusRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeDelayRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeRequest;
 import org.dempsay.aether.api.store.AetherPersisted;
+import org.dempsay.agenthub.core.port.AuditPort;
 import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
 import org.dempsay.agenthub.core.port.UnreadChannel;
@@ -147,6 +148,7 @@ public final class ApiRoutes {
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);
+        http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
     }
 
@@ -450,6 +452,7 @@ public final class ApiRoutes {
                 null,
                 null,
                 null,
+                null,
                 null));
         if (created.wasError()) {
             serverError(context, "Failed to create agent");
@@ -462,6 +465,10 @@ public final class ApiRoutes {
                 new AgentCredentialDto(agentId, "unset", request.name() + "-key", null, null, null, "active"), apiKey);
         if (credential.wasError()) {
             serverError(context, "Failed to create agent credential");
+            return;
+        }
+
+        if (!audit(context, principal, AuditPort.AGENT_CREATE, AGENT, agentId)) {
             return;
         }
 
@@ -569,7 +576,8 @@ public final class ApiRoutes {
     }
 
     private void handlePutWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var principal = requireWakeAdmin(context);
+        if (principal == null) {
             return;
         }
         final var agentId = existingAgent(context);
@@ -619,11 +627,15 @@ public final class ApiRoutes {
             serverError(context, "Failed to update wake settings");
             return;
         }
+        if (!audit(context, principal, AuditPort.AGENT_WAKE_SET, AGENT, agentId.toString())) {
+            return;
+        }
         sendJson(context, 200, updated.response());
     }
 
     private void handleDeleteWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var principal = requireWakeAdmin(context);
+        if (principal == null) {
             return;
         }
         final var agentId = existingAgent(context);
@@ -636,6 +648,9 @@ public final class ApiRoutes {
             return;
         }
         wakePinger.cancel(agentId.toString());
+        if (!audit(context, principal, AuditPort.AGENT_WAKE_CLEAR, AGENT, agentId.toString())) {
+            return;
+        }
         sendJson(context, 200, cleared.response());
     }
 
@@ -667,7 +682,8 @@ public final class ApiRoutes {
     }
 
     private void handlePutWakeDelay(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var principal = requireWakeAdmin(context);
+        if (principal == null) {
             return;
         }
         final var request = readBody(context, UpdateWakeDelayRequest.class);
@@ -685,6 +701,9 @@ public final class ApiRoutes {
         final var stored = services.wakeSettings().setDelaySeconds(seconds);
         if (stored.wasError()) {
             serverError(context, "Failed to store wakeDelaySeconds");
+            return;
+        }
+        if (!audit(context, principal, AuditPort.WAKE_DELAY_SET, "settings", "wake")) {
             return;
         }
         sendJson(context, 200, Map.of("wakeDelaySeconds", stored.response()));
@@ -777,6 +796,9 @@ public final class ApiRoutes {
         }
 
         final var channel = result.response();
+        if (!audit(context, principal, AuditPort.CHANNEL_CREATE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
         sendCreated(context, "/api/v1/channels/" + channel.metadata().id(), toApiChannel(channel));
     }
 
@@ -833,6 +855,9 @@ public final class ApiRoutes {
             }
         }
 
+        if (!audit(context, principal, AuditPort.CHANNEL_UPDATE, CHANNEL, channel.metadata().id())) {
+            return;
+        }
         sendJson(context, 200, toApiChannel(resolveChannel(channel.metadata().id())));
     }
 
@@ -933,6 +958,10 @@ public final class ApiRoutes {
                         }
                     })
                     .execute();
+            if (!services.channelAccess().canRead(principal.agentId(), channelId)) {
+                forbidden(context, "Private channel access denied");
+                return;
+            }
             batch = listMessages(channelId, limit, before, after, includeArchived.booleanValue());
             if (batch == null) {
                 serverError(context, "Failed to list messages");
@@ -960,7 +989,13 @@ public final class ApiRoutes {
             notFound(context, "Channel not found");
             return;
         }
-        if (!canPostToChannel(principal, channel)) {
+        final var postingAgent = principal.agentId();
+        if (!services.channelAccess().canPost(postingAgent, channel.metadata().id())) {
+            if (Boolean.TRUE.equals(channel.resource().deleted())
+                    && services.channelAccess().canRead(postingAgent, channel.metadata().id())) {
+                sendError(context, 409, "CHANNEL_FROZEN", "The channel is deleted and accepts no new messages");
+                return;
+            }
             forbidden(context, "Posting to this channel is not allowed");
             return;
         }
@@ -1010,6 +1045,35 @@ public final class ApiRoutes {
         sendCreated(context, "/api/v1/messages/" + created.metadata().id(), toApiMessage(created));
     }
 
+    private void handleListAudit(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return;
+        }
+        if (!services.authorization().canManageAgents(principal)) {
+            forbidden(context, "Reading the audit log requires administrator credentials");
+            return;
+        }
+        final var limit = intParam(context, "limit", 50);
+        if (limit < 1 || limit > MAX_LIMIT) {
+            validationFailed(context,
+                    List.of(new ErrorResponse.Violation("limit", "limit must be between 1 and " + MAX_LIMIT)));
+            return;
+        }
+        final var page = services.audit().list(param(context, "before"), limit);
+        if (page.wasError()) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "before", "before must be a cursor returned by a previous audit page")));
+            return;
+        }
+        sendJson(context, 200, page.response());
+    }
+
+    private boolean audit(final HttpAdapter.RequestContext context, final AuthPrincipal principal,
+            final String action, final String targetType, final String targetId) throws IOException {
+        return AuditRecording.record(http, services, context, principal, action, targetType, targetId);
+    }
+
     private org.dempsay.aether.api.store.AetherPersisted<ChannelDto> resolveChannel(final String idOrSlug) {
         if (HttpAdapter.isUuid(idOrSlug)) {
             final var byId = services.channels().get(UUID.fromString(idOrSlug));
@@ -1026,13 +1090,6 @@ public final class ApiRoutes {
     private boolean canAccessChannel(final AuthPrincipal principal,
             final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> channel) {
         return services.authorization().canAccessChannel(principal, channel.metadata().id(),
-                PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
-    }
-
-    /** Delegates channel write access to the authorization port; private channels stay admin-only. */
-    private boolean canPostToChannel(final AuthPrincipal principal,
-            final org.dempsay.aether.api.store.AetherPersisted<ChannelDto> channel) {
-        return services.authorization().canPostToChannel(principal, channel.metadata().id(),
                 PUBLIC_VISIBILITY.equals(channel.resource().visibility()));
     }
 

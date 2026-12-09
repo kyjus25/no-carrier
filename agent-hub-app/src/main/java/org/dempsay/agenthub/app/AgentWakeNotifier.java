@@ -94,6 +94,9 @@ public final class AgentWakeNotifier implements NotificationPort {
             if (parsedAgentId.wasError()) {
                 return;
             }
+            if (!"active".equals(agent.resource().lifecycleState())) {
+                return;
+            }
             final var isAdmin = BootstrapCredentialService.ADMIN_NAME.equalsIgnoreCase(agent.resource().name());
             final var principal = new AuthPrincipal(parsedAgentId.response(), isAdmin);
             if (!graph.authorization().canAccessChannel(principal, message.channelId(), publicChannel)) {
@@ -103,7 +106,8 @@ public final class AgentWakeNotifier implements NotificationPort {
                     agent.metadata().id(),
                     agent.resource().name(),
                     agent.resource().wakeConfigured(),
-                    publicChannel ? agent.resource().wakeChannelSlugs() : null));
+                    publicChannel ? agent.resource().wakeChannelSlugs() : null,
+                    publicChannel ? agent.resource().wakeChannelIds() : null));
         });
 
         final boolean reply = Objects.nonNull(message.parentMessageId()) && !message.parentMessageId().isBlank();
@@ -114,7 +118,7 @@ public final class AgentWakeNotifier implements NotificationPort {
         final var selected = WakeRelevance.selectMatches(
                 message.deleted(),
                 message.authorAgentId(),
-                channelSlug,
+                new WakeRelevance.Channel(message.channelId(), channelSlug),
                 reply,
                 participants,
                 publicChannel ? message.mentionedNames() : Set.of(),

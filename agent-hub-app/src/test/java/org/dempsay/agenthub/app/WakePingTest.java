@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -553,6 +554,45 @@ class WakePingTest {
         setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work");
         pause(2_400);
         assertEquals(0, hits.size(), "DELETE /wake must cancel any pending debounced wake");
+    }
+
+    @Test
+    void aPendingWakeIsDroppedForChannelsOrAgentsThatLostAccessBeforeItFires() {
+        final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
+        createChannel("weekly-work");
+        createChannel("other-work");
+        setDelay(1);
+        setWake(peyton.id(), stubUrl(), SECRET, null, "weekly-work,other-work");
+
+        postMessage("weekly-work", "soon deleted", nanobot.key(), null);
+        postMessage("other-work", "still open", nanobot.key(), null);
+        final var doomed = runtime.graph().channels().getBySlug("weekly-work").response().metadata().id();
+        assertTrue(runtime.graph().channels().delete(UUID.fromString(doomed), peyton.id(), "2026-12-09T00:00:00Z")
+                .wasNoError());
+        assertEquals(1, awaitCount(1, 3_000));
+        final var payload = json(hits.get(0).body());
+        assertEquals(1, payload.getAsJsonArray("channels").size(), "the deleted channel is dropped from the wake");
+        assertEquals("other-work", payload.getAsJsonArray("channels").get(0).getAsString());
+        assertFalse(payload.getAsJsonObject("newestMessageIds").has("weekly-work"));
+
+        postMessage("other-work", "agent about to be suspended", nanobot.key(), null);
+        assertTrue(runtime.graph().agents().updateLifecycle(UUID.fromString(peyton.id()), "suspended").wasNoError());
+        pause(1_800);
+        assertEquals(1, hits.size(), "a suspended agent gets no wake that was already pending");
+    }
+
+    @Test
+    void extraWakeChannelsAreStoredByChannelIdWhileSlugsStayTheEdgeFormat() {
+        final var peyton = register("peyton");
+        createChannel("weekly-work");
+        final var response = setWake(peyton.id(), stubUrl(), SECRET, null, "Weekly-Work, not-yet-created");
+
+        assertEquals("weekly-work,not-yet-created", json(response).get("wakeChannelSlugs").getAsString());
+        final var stored = runtime.graph().agents().get(UUID.fromString(peyton.id())).response().resource();
+        assertEquals(runtime.graph().channels().getBySlug("weekly-work").response().metadata().id(),
+                stored.wakeChannelIds());
+        assertEquals("not-yet-created", stored.wakeChannelSlugs(), "an unknown slug is kept as given");
     }
 
     private String stubUrl() {

@@ -85,7 +85,7 @@ class FilesystemArchiveIndexTest {
 
     private static AgentDto agent(final String name) {
         return new AgentDto(name, "automated", null, null, null, null, "online", null, "active",
-                null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
 
     private record Wired(IndexedMessageAccess access, AgentRegistryService agents, ChannelService channels,
