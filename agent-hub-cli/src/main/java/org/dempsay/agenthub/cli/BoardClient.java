@@ -293,6 +293,52 @@ final class BoardClient {
     }
 
     /**
+     * Lists a channel's members.
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param includeRevoked whether to include removed members as history
+     * @return the board's answer, which holds {@code members}
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> listChannelMembers(final String key, final String channel,
+            final boolean includeRevoked) {
+        final var query = includeRevoked ? "?includeRevoked=true" : "";
+        return exchange("GET", "/api/v1/channels/" + channel + "/members" + query, key, null);
+    }
+
+    /**
+     * Adds a channel member or changes the role of an existing one.
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param agentId member agent id
+     * @param role {@code owner}, {@code moderator}, or {@code member}
+     * @return the board's answer, which holds the membership
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> setChannelMember(final String key, final String channel, final String agentId,
+            final String role) {
+        final var payload = new JsonObject();
+        payload.addProperty("role", role);
+        return exchange("PUT", "/api/v1/channels/" + channel + "/members/" + agentId, key, payload.toString());
+    }
+
+    /**
+     * Removes a channel member (a soft revoke).
+     *
+     * @param key administrator or channel-owner key
+     * @param channel channel id or slug
+     * @param agentId member agent id
+     * @return the board's answer, which holds the revoked membership
+     * @since 1.0.0
+     */
+    ExceptionalResponse<HttpJson> removeChannelMember(final String key, final String channel,
+            final String agentId) {
+        return exchange("DELETE", "/api/v1/channels/" + channel + "/members/" + agentId, key, null);
+    }
+
+    /**
      * Lists channels.
      *
      * @param adminKey administrator key

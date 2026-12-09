@@ -149,6 +149,7 @@ public final class ApiRoutes {
         http.put("/api/v1/channels/{" + CHANNEL + "}", this::handleUpdateChannel);
         new ChannelLifecycleRoutes(http, services).register();
         new ChannelVisibilityRoutes(http, services, wakeups).register();
+        new ChannelMemberRoutes(http, services, wakeups).register();
 
         http.get("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleListMessages);
         http.post("/api/v1/channels/{" + CHANNEL + "}/messages", this::handleCreateMessage);

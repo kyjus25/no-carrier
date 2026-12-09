@@ -106,8 +106,8 @@ public final class AgentWakeNotifier implements NotificationPort {
                     agent.metadata().id(),
                     agent.resource().name(),
                     agent.resource().wakeConfigured(),
-                    publicChannel ? agent.resource().wakeChannelSlugs() : null,
-                    publicChannel ? agent.resource().wakeChannelIds() : null));
+                    agent.resource().wakeChannelSlugs(),
+                    agent.resource().wakeChannelIds()));
         });
 
         final boolean reply = Objects.nonNull(message.parentMessageId()) && !message.parentMessageId().isBlank();
@@ -121,7 +121,7 @@ public final class AgentWakeNotifier implements NotificationPort {
                 new WakeRelevance.Channel(message.channelId(), channelSlug),
                 reply,
                 participants,
-                publicChannel ? message.mentionedNames() : Set.of(),
+                message.mentionedNames(),
                 candidates);
         for (final var match : selected) {
             if (Objects.nonNull(wakeups) && wakeups.isWaiting(message.channelId(), match.agentId())) {

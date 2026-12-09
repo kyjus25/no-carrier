@@ -26,5 +26,5 @@ public record AuditEntryDto(
         @Nullable @MinLength(1) @MaxLength(64) String credentialId,
         @MinLength(1) @MaxLength(64) String action,
         @MinLength(1) @MaxLength(32) String targetType,
-        @MinLength(1) @MaxLength(64) String targetId) {
+        @MinLength(1) @MaxLength(80) String targetId) {
 }

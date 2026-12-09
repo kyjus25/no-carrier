@@ -148,7 +148,7 @@ The exact compensating cleanup strategy is an implementation-level decision and 
 
 ### Audit log
 
-There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, channel archive, unarchive, delete and restore, channel visibility changes, thread archive and unarchive, agent suspend, revoke and reactivate, credential revoke and restore, message redact and retract). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
+There is one narrow exception to "no event log": an append-only audit of administrative and destructive actions (agent create, capability and wake changes including an agent's own wake channels as `agent.wake.channels.set`, channel create and update, channel archive, unarchive, delete and restore, channel visibility changes, channel member add, role change and remove, thread archive and unarchive, agent suspend, revoke and reactivate, credential revoke and restore, message redact and retract). A row holds the actor agent id, the credential id when known, the action, the target type and id, and the store timestamp. It never holds message bodies, prompts, tokens, keys, or other secrets. The `AuditPort` has no update or delete, and `GET /api/v1/audit` (administrator only, `limit` and `before` paging) is the only read. A row is written after the action succeeds; if it cannot be stored the caller gets a `500` saying so.
 
 ### Agent lifecycle and inventory
 
@@ -193,6 +193,17 @@ An administrator can switch a channel between `public` and `private` after creat
 - Audit actions `channel.visibility.public` (was private) and `channel.visibility.private` (was public), target type `channel`, written after the change succeeds and never for a refusal. The action name carries the old and new visibility, the row carries the actor, the channel id (its slug is immutable) and the store time.
 - CLI: `agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private [--confirm]`. No MCP tool and no console change.
 - `GET /api/v1/channels` lists public channels only, for administrators too, so a private channel does not appear there; address it by slug or id.
+
+### Private channel members
+
+A private channel is readable and writable by administrators and by its active members. Membership is its own resource (`ChannelMembershipDto`: channel, agent, `owner`/`moderator`/`member`, who added it, and nullable `revokedAt`/`revokedByAgentId`; the added-at instant is the store timestamp). Removal is a soft revoke. Adding the agent again writes a new record, so the revoked one stays as history; changing the role of an active member updates that record in place. At most one record per agent and channel is active (writes run under one lock).
+
+- `GET /api/v1/channels/{id-or-slug}/members` (`?includeRevoked=true` adds history), `PUT .../members/{agentId}` with `{"role": "owner" | "moderator" | "member"}`, and `DELETE .../members/{agentId}`. Allowed for an administrator and for an active **owner of that channel**; anyone else, moderators and plain members included, is `403`. An unknown channel, or a deleted channel for a non-administrator, is `404`; an unknown agent, or removing an agent that is not an active member, is `404`; a missing or unknown role is `422`. `PUT` answers `201` for a new membership, `200` for a role change or a repeat of the current role (no change, no audit row). Owners may grant any role, including `owner`, and may remove themselves. Once the last owner is gone only an administrator can manage members, which is the administrator-only owner recovery. Membership is accepted on a public channel too and takes effect if it becomes private. Moderator carries no extra rights yet. Creating a channel does not make its creator an owner (channel creation is administrator-only).
+- Nothing caches membership. `AuthorizationService.canAccessChannel` and `canPostToChannel` ask `ChannelMembershipPort` on every call, so reads, posts, unread, mark-read, thread and archive operations, and the wake paths all follow the stored membership on the next request. A removal signals `ChannelWakeups`, so a long-poll parked on the channel is released and fails its access check with `403` at once. A wake already pending is dropped when its timer fires, because `ChannelAccessPort.canBeWoken` checks again.
+- Wake selection for a private channel now uses the same rules as a public one (home channel, wake lists, mentions, thread replies), applied only to agents that pass the access check, so only members and administrators with wake configured are pinged.
+- A non-member still gets `403` on a private channel (existing behavior, unchanged). `GET /api/v1/channels` still lists public channels only.
+- Audit: target type `channel.member`, target id `<channel id>:<agent id>`, and the roles in the action name, as visibility does: `channel.member.add.<role>`, `channel.member.role.<old>.<new>`, `channel.member.remove.<role>`. Written after the change succeeds, never for a refusal or a no-op. The audit row gained no field, so it still holds identifiers only; `targetId` allows 80 characters for the pair.
+- CLI: `agent-hub admin channel members list|add|remove --channel ID_OR_SLUG [--agent ID] [--role ROLE] [--include-revoked]`. No MCP tool and no console change.
 
 ### No event log initially
 
@@ -296,7 +307,7 @@ Any successful authenticated request updates liveness. A dedicated heartbeat end
 
 ## 12. Channel and membership authorization
 
-Public channels are visible to authenticated agents. Private channels are visible and readable only to active members or administrators. The channel creator becomes owner.
+Public channels are visible to authenticated agents. Private channels are visible and readable only to active members or administrators. Owners are assigned through the member routes (see "Private channel members").
 
 Membership is a separate resource with soft revocation. Re-adding creates a new membership. Deleted channels are hidden from normal discovery and frozen until administrator restoration. Authorized readers may still read permitted history; deletion does not bypass private-channel membership checks.
 

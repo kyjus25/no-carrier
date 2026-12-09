@@ -8,8 +8,8 @@ import java.util.Objects;
 import com.google.gson.JsonObject;
 
 /**
- * Creates, lists, archives, deletes, restores, and changes the visibility of channels on a running board. Archive
- * and delete are soft and undoable, and a channel's slug is never freed.
+ * Creates, lists, archives, deletes, restores, and changes the visibility and members of channels on a running
+ * board. Archive and delete are soft and undoable, and a channel's slug is never freed.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
@@ -37,7 +37,7 @@ final class ChannelAdminCommand {
             return args.length < 2 ? 2 : 0;
         }
         if (!"create".equals(args[1]) && !"list".equals(args[1]) && !"visibility".equals(args[1])
-                && !CHANGES.contains(args[1])) {
+                && !"members".equals(args[1]) && !CHANGES.contains(args[1])) {
             err.println("agent-hub: unknown channel command '" + args[1] + "'");
             usage(true);
             return 2;
@@ -51,6 +51,9 @@ final class ChannelAdminCommand {
         }
         if ("visibility".equals(args[1])) {
             return visibility(args);
+        }
+        if ("members".equals(args[1])) {
+            return members(args);
         }
         return "list".equals(args[1]) ? list(args) : change(args);
     }
@@ -86,6 +89,61 @@ final class ChannelAdminCommand {
         if (body.has("notice")) {
             out.println(body.get("notice").getAsString());
         }
+        return 0;
+    }
+
+    private int members(final String[] args) {
+        final var action = args.length > 2 ? args[2] : "";
+        if (!"list".equals(action) && !"add".equals(action) && !"remove".equals(action)) {
+            err.println("agent-hub: members needs list, add, or remove");
+            usage(true);
+            return 2;
+        }
+        final var channel = option(args, "--channel");
+        if (Objects.isNull(channel) || channel.isBlank()) {
+            err.println("agent-hub: --channel is required");
+            return 2;
+        }
+        final var agent = option(args, "--agent");
+        if (!"list".equals(action) && (Objects.isNull(agent) || agent.isBlank())) {
+            err.println("agent-hub: --agent is required");
+            return 2;
+        }
+        final var role = Objects.isNull(option(args, "--role")) ? "member" : option(args, "--role");
+        if ("add".equals(action) && !List.of("owner", "moderator", "member").contains(role)) {
+            err.println("agent-hub: --role must be owner, moderator, or member");
+            return 2;
+        }
+        final var key = adminKey(args);
+        if (Objects.isNull(key)) {
+            return 2;
+        }
+        final var client = new BoardClient(base(args));
+        final var answer = switch (action) {
+            case "list" -> client.listChannelMembers(key, channel.trim(), List.of(args).contains("--include-revoked"));
+            case "add" -> client.setChannelMember(key, channel.trim(), agent.trim(), role);
+            default -> client.removeChannelMember(key, channel.trim(), agent.trim());
+        };
+        if (answer.wasError()) {
+            err.println("agent-hub: could not reach the board");
+            return 1;
+        }
+        if (answer.response().status() >= 400) {
+            err.println("agent-hub: " + BoardClient.describe(answer.response()));
+            return 1;
+        }
+        final var body = answer.response().body();
+        if ("list".equals(action)) {
+            for (final var element : body.getAsJsonArray("members")) {
+                final var member = element.getAsJsonObject();
+                out.println(text(member, "agentId") + "  " + text(member, "role")
+                        + (member.get("active").getAsBoolean() ? "" : "  removed " + text(member, "revokedAt")));
+            }
+            return 0;
+        }
+        final var member = body.getAsJsonObject("member");
+        out.println("Agent " + text(member, "agentId") + ("add".equals(action)
+                ? " is now " + text(member, "role") + " of '" : " was removed from '") + channel.trim() + "'");
         return 0;
     }
 
@@ -196,6 +254,9 @@ final class ChannelAdminCommand {
         stream.println("Usage: agent-hub admin channel create --slug SLUG --name NAME [options]");
         stream.println("       agent-hub admin channel archive|unarchive|delete|restore --channel ID_OR_SLUG");
         stream.println("       agent-hub admin channel list [--include-archived]");
+        stream.println("       agent-hub admin channel members list --channel ID_OR_SLUG [--include-revoked]");
+        stream.println("       agent-hub admin channel members add --channel ID_OR_SLUG --agent ID [--role ROLE]");
+        stream.println("       agent-hub admin channel members remove --channel ID_OR_SLUG --agent ID");
         stream.println("       agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private "
                 + "[--confirm]");
         stream.println();
@@ -208,6 +269,9 @@ final class ChannelAdminCommand {
         stream.println("  --confirm             visibility: required to make a private channel public, because its");
         stream.println("                        existing history becomes readable by every active agent");
         stream.println("  --include-archived    list: also show archived channels");
+        stream.println("  --agent ID            members add|remove: the member's agent id");
+        stream.println("  --role ROLE           members add: owner, moderator, or member (default member)");
+        stream.println("  --include-revoked     members list: also show removed members");
         stream.println("  --slug SLUG           channel slug (required)");
         stream.println("  --name NAME           display name (required)");
         stream.println("  --visibility KIND     public or private (create: default public; visibility: required)");

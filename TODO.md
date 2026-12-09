@@ -32,3 +32,4 @@ Milestone: [First slice](https://github.com/sdempsay/no-carrier/milestone/1) —
 | 28 | Redact and retract messages, soft tombstones | implemented, not committed | [#28](https://github.com/sdempsay/no-carrier/issues/28) |
 | 24 | Archive or delete a channel; slugs are never freed or reused (overrides the issue's slug reuse) | implemented, not committed | [#24](https://github.com/sdempsay/no-carrier/issues/24) |
 | 25 | Change a channel's visibility (admin only, confirm to expose history) | implemented, not committed | [#25](https://github.com/sdempsay/no-carrier/issues/25) |
+| 26 | Private channel members: admin or owner manages, members read/post/wake, audited | implemented, not committed | [#26](https://github.com/sdempsay/no-carrier/issues/26) |

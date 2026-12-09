@@ -396,3 +396,13 @@ Full slice at commit time: 131 tests green on JDK 21, zero checkstyle violations
 - CLI: `agent-hub admin channel visibility --channel ID_OR_SLUG --visibility public|private [--confirm]`. No MCP tool, no console change.
 - Observed, not changed: `GET /api/v1/channels` lists only public channels even for administrators, so a private channel is not in that list.
 - Tests: `ChannelVisibilityApiTest` (5: confirm, long-poll release, unread, pending/new wakes, 401/403/404/409/422, audit), `ChannelVisibilityTest` (3: transitions, access service, filesystem restart), one CLI case. Full `mvn -DskipDocker verify` green on JDK 21. Not committed.
+
+## 2026-12-09 — #26 private channel members
+- New `ChannelMembershipDto` (channel, agent, role, addedBy, nullable `revokedAt`/`revokedByAgentId`) with memory and filesystem stores, `ChannelMembershipPort`/`ChannelMembershipService` (add, role change in place, soft revoke, list with history; writes under one lock) behind `HubServiceGraph.memberships()`.
+- `AuthorizationService(memberships)`: an active member can read and post in a private channel (`canAccessChannel`/`canPostToChannel`), so every existing path (reads, posts, unread, mark-read, archive/thread checks, long-poll recheck, wake and `canBeWoken`) follows the stored membership on the next call. New `AuthorizationPort.canManageMembers` = administrator or active owner of that channel. The no-arg constructor still means admin-only private channels.
+- REST (`ChannelMemberRoutes`): `GET /channels/{id-or-slug}/members[?includeRevoked=true]`, `PUT .../members/{agentId}` `{role}`, `DELETE .../members/{agentId}`. Admin or channel owner; others `403`. A removal signals `ChannelWakeups` so a parked long-poll is released and answers `403` at once.
+- Audit (no schema field added, so `AuditLogTest` still pins identifiers only): target `channel.member`, id `<channel>:<agent>` (`AuditEntryDto.targetId` limit 64 -> 80), roles in the action: `channel.member.add.<role>`, `channel.member.role.<old>.<new>`, `channel.member.remove.<role>`; none for refusals or no-ops.
+- Behavior change: `AgentWakeNotifier` no longer withholds wake lists and `@mentions` for private channels; the access check already restricts candidates to members and administrators, which is what lets a member be woken at all.
+- CLI: `admin channel members list|add|remove`. Not done: the issue's MCP `list_channel_members` (this item lists for administrators and owners only, so a member-visible tool does not fit), creator-becomes-owner on channel create, member lists in `GET /channels`.
+- Tests: `ChannelMembershipTest` (3, includes filesystem restart), `ChannelMemberApiTest` (7), one CLI case. Not committed.
+

@@ -13,6 +13,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 
+import com.google.gson.JsonParser;
+
 import org.dempsay.agenthub.app.HubRuntime;
 import org.dempsay.agenthub.app.config.AppConfig;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
@@ -21,7 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code admin channel archive|unarchive|delete|restore|list} against a real board.
+ * {@code admin channel archive|unarchive|delete|restore|list|visibility|members} against a real board.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  */
@@ -129,6 +131,50 @@ class ChannelLifecycleCommandTest {
         assertTrue(closed.out().contains("'vault' is now private"), closed.out());
         assertEquals(1, cli("admin", "channel", "visibility", "--channel", "vault", "--visibility", "private",
                 "--base", base, "--key", adminKey).exit(), "already private");
+    }
+
+    @Test
+    void membersCanBeAddedListedChangedAndRemovedFromTheCommandLine() {
+        assertEquals(201, send("POST", "/api/v1/channels",
+                "{\"slug\":\"vault\",\"name\":\"Vault\",\"visibility\":\"private\"}").statusCode());
+        final var agent = send("POST", "/api/v1/agents", "{\"name\":\"alice\",\"kind\":\"automated\"}");
+        final var agentId = JsonParser.parseString(agent.body()).getAsJsonObject().getAsJsonObject("agent").get("id")
+                .getAsString();
+        assertTrue(cli("admin", "channel", "--help").out().contains("members add --channel ID_OR_SLUG --agent ID"));
+        assertEquals(2, cli("admin", "channel", "members", "--key", "k").exit());
+        assertEquals(2, cli("admin", "channel", "members", "add", "--agent", agentId, "--key", "k").exit());
+        assertEquals(2, cli("admin", "channel", "members", "add", "--channel", "vault", "--key", "k").exit());
+        final var badRole = cli("admin", "channel", "members", "add", "--channel", "vault", "--agent", agentId,
+                "--role", "boss", "--key", "k");
+        assertEquals(2, badRole.exit());
+        assertTrue(badRole.err().contains("--role must be owner, moderator, or member"), badRole.err());
+
+        final var added = cli("admin", "channel", "members", "add", "--channel", "vault", "--agent", agentId,
+                "--base", base, "--key", adminKey);
+        assertEquals(0, added.exit(), added.err());
+        assertTrue(added.out().contains("is now member of 'vault'"), added.out());
+        final var promoted = cli("admin", "channel", "members", "add", "--channel", "vault", "--agent", agentId,
+                "--role", "owner", "--base", base, "--key", adminKey);
+        assertEquals(0, promoted.exit(), promoted.err());
+        assertTrue(promoted.out().contains("is now owner of 'vault'"), promoted.out());
+        final var listed = cli("admin", "channel", "members", "list", "--channel", "vault", "--base", base, "--key",
+                adminKey);
+        assertEquals(0, listed.exit(), listed.err());
+        assertTrue(listed.out().contains(agentId + "  owner"), listed.out());
+
+        final var removed = cli("admin", "channel", "members", "remove", "--channel", "vault", "--agent", agentId,
+                "--base", base, "--key", adminKey);
+        assertEquals(0, removed.exit(), removed.err());
+        assertTrue(removed.out().contains("was removed from 'vault'"), removed.out());
+        assertFalse(cli("admin", "channel", "members", "list", "--channel", "vault", "--base", base, "--key",
+                adminKey).out().contains(agentId));
+        final var history = cli("admin", "channel", "members", "list", "--channel", "vault", "--include-revoked",
+                "--base", base, "--key", adminKey);
+        assertTrue(history.out().contains(agentId + "  owner  removed"), history.out());
+        final var again = cli("admin", "channel", "members", "remove", "--channel", "vault", "--agent", agentId,
+                "--base", base, "--key", adminKey);
+        assertEquals(1, again.exit());
+        assertTrue(again.err().contains("NOT_FOUND"), again.err());
     }
 
     private Result cli(final String... args) {

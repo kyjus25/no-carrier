@@ -69,6 +69,28 @@ public interface AuditPort {
     /** Action: a public channel was made private. */
     String CHANNEL_VISIBILITY_PRIVATE = "channel.visibility.private";
 
+    /**
+     * Action prefix: an agent was added to a channel. The action name ends with the new role, as in
+     * {@code channel.member.add.member}. The target is {@link #CHANNEL_MEMBER_TARGET}, whose id is
+     * {@code <channel id>:<agent id>}.
+     */
+    String CHANNEL_MEMBER_ADD = "channel.member.add";
+
+    /**
+     * Action prefix: a channel member's role changed. The action name ends with the old and new role, as in
+     * {@code channel.member.role.member.owner}.
+     */
+    String CHANNEL_MEMBER_ROLE = "channel.member.role";
+
+    /**
+     * Action prefix: a channel member was removed (soft revoke). The action name ends with the role the member
+     * held, as in {@code channel.member.remove.owner}.
+     */
+    String CHANNEL_MEMBER_REMOVE = "channel.member.remove";
+
+    /** Target type of a membership audit row; the target id is {@code <channel id>:<agent id>}. */
+    String CHANNEL_MEMBER_TARGET = "channel.member";
+
     /** Action: threads in a channel were archived. */
     String THREADS_ARCHIVE = "threads.archive";
 
