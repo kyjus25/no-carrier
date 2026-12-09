@@ -319,11 +319,15 @@ class WakePingTest {
     @Test
     void onlyAnAdministratorCanChangeWakeSettings() {
         final var peyton = register("peyton");
+        final var nanobot = register("nanobot");
         final var body = "{\"wakeUrl\":\"" + stubUrl() + "\",\"wakeKey\":\"" + SECRET + "\"}";
+        // An agent may read and clear only its own extra wake channels (SelfWakeChannelsApiTest); another
+        // agent's settings, and any URL or secret change even on its own, stay administrator-only.
         for (final var call : List.of(
                 put("/api/v1/agents/" + peyton.id() + "/wake", body, peyton.key()),
-                get("/api/v1/agents/" + peyton.id() + "/wake", peyton.key()),
-                delete("/api/v1/agents/" + peyton.id() + "/wake", peyton.key()),
+                put("/api/v1/agents/" + peyton.id() + "/wake", body, nanobot.key()),
+                get("/api/v1/agents/" + peyton.id() + "/wake", nanobot.key()),
+                delete("/api/v1/agents/" + peyton.id() + "/wake", nanobot.key()),
                 post("/api/v1/agents/" + peyton.id() + "/wake/test", "{}", peyton.key()),
                 get("/api/v1/settings/wake", peyton.key()),
                 put("/api/v1/settings/wake", "{\"wakeDelaySeconds\":0}", peyton.key()))) {

@@ -51,6 +51,19 @@ public interface WakeSettingsPort {
     ExceptionalResponse<WakeSettingsView> replace(UUID agentId, WakeSettingsUpdate update);
 
     /**
+     * Replaces only the extra wake channels. The URL, secret, header name, and cooldown are kept, so
+     * this works whether or not a wake URL is stored.
+     *
+     * <p>This does not check who may read the channels. The caller does that.
+     *
+     * @param agentId agent id
+     * @param wakeChannelSlugs extra slugs, null or blank to clear
+     * @return the safe view, or failure when the slugs are malformed or the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<WakeSettingsView> replaceChannels(UUID agentId, String wakeChannelSlugs);
+
+    /**
      * Removes the URL, secret, header name, extra slugs, and cooldown override.
      * The agent's monotonic {@code wakeSeq} is preserved.
      *

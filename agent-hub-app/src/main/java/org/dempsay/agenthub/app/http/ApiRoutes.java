@@ -37,6 +37,7 @@ import org.dempsay.agenthub.app.http.dto.CreateAgentRequest;
 import org.dempsay.agenthub.app.http.dto.CreateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.CreateMessageRequest;
 import org.dempsay.agenthub.app.http.dto.MarkReadRequest;
+import org.dempsay.agenthub.app.http.dto.SelfWakeView;
 import org.dempsay.agenthub.app.http.dto.UpdateChannelRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateStatusRequest;
 import org.dempsay.agenthub.app.http.dto.UpdateWakeDelayRequest;
@@ -47,6 +48,7 @@ import org.dempsay.agenthub.core.port.AuthPrincipal;
 import org.dempsay.agenthub.core.port.MarkedCursor;
 import org.dempsay.agenthub.core.port.UnreadChannel;
 import org.dempsay.agenthub.core.port.WakeSettingsUpdate;
+import org.dempsay.agenthub.core.port.WakeSettingsView;
 import org.dempsay.agenthub.core.service.AfterBound;
 import org.dempsay.agenthub.core.service.MessageCursor;
 import org.dempsay.utils.exceptional.api.ExceptionalResource;
@@ -548,31 +550,30 @@ public final class ApiRoutes {
     }
 
     private void handleGetWake(final HttpAdapter.RequestContext context) throws IOException {
-        if (requireWakeAdmin(context) == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
-            return;
-        }
-        final var view = services.wakeSettings().view(agentId);
+        final var view = services.wakeSettings().view(caller.agentId());
         if (view.wasError()) {
             notFound(context, "Agent not found");
             return;
         }
-        sendJson(context, 200, view.response());
+        sendJson(context, 200, caller.admin() ? view.response() : selfView(view.response()));
     }
 
     private void handlePutWake(final HttpAdapter.RequestContext context) throws IOException {
-        final var principal = requireWakeAdmin(context);
-        if (principal == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
-            return;
-        }
+        final var principal = caller.principal();
+        final var agentId = caller.agentId();
         final var request = readBody(context, UpdateWakeRequest.class);
+        if (!caller.admin()) {
+            putOwnWakeChannels(context, caller, request);
+            return;
+        }
         if (request == null || isBlank(request.wakeUrl())) {
             validationFailed(context, List.of(new ErrorResponse.Violation("wakeUrl",
                     "wakeUrl is required; DELETE this resource to clear wake settings")));
@@ -622,14 +623,16 @@ public final class ApiRoutes {
     }
 
     private void handleDeleteWake(final HttpAdapter.RequestContext context) throws IOException {
-        final var principal = requireWakeAdmin(context);
-        if (principal == null) {
+        final var caller = wakeCaller(context);
+        if (caller == null) {
             return;
         }
-        final var agentId = existingAgent(context);
-        if (agentId == null) {
+        if (!caller.admin()) {
+            replaceOwnWakeChannels(context, caller, null);
             return;
         }
+        final var principal = caller.principal();
+        final var agentId = caller.agentId();
         final var cleared = services.wakeSettings().clear(agentId);
         if (cleared.wasError()) {
             serverError(context, "Failed to clear wake settings");
@@ -695,6 +698,104 @@ public final class ApiRoutes {
             return;
         }
         sendJson(context, 200, Map.of("wakeDelaySeconds", stored.response()));
+    }
+
+    /**
+     * Authenticates a caller of the per-agent wake routes. An administrator may address any agent. Any
+     * other agent may address only itself, and then only its extra wake channels.
+     *
+     * @param context request
+     * @return the caller and the existing agent the path names, or null when a response has already been written
+     */
+    private WakeCaller wakeCaller(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return null;
+        }
+        final var admin = services.authorization().canConfigureWake(principal);
+        final var raw = context.pathVariables().get(AGENT);
+        final var own = HttpAdapter.isUuid(raw) && principal.agentId().equals(UUID.fromString(raw));
+        if (!admin && !own) {
+            forbidden(context, "Configuring wake pings requires administrator credentials");
+            return null;
+        }
+        final var agentId = existingAgent(context);
+        if (agentId == null) {
+            return null;
+        }
+        return new WakeCaller(principal, agentId, admin);
+    }
+
+    private record WakeCaller(AuthPrincipal principal, UUID agentId, boolean admin) {
+    }
+
+    private static SelfWakeView selfView(final WakeSettingsView view) {
+        return new SelfWakeView(view.agentId(), view.wakeConfigured(), view.wakeChannelSlugs());
+    }
+
+    /**
+     * Lets an agent without administrator rights replace its own extra wake channels. Everything else
+     * on the wake record stays with administrators, so a request that names any of it is refused.
+     */
+    private void putOwnWakeChannels(final HttpAdapter.RequestContext context, final WakeCaller caller,
+            final UpdateWakeRequest request) throws IOException {
+        if (request == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("body", "a request body is required")));
+            return;
+        }
+        if (Objects.nonNull(request.wakeUrl()) || Objects.nonNull(request.wakeKey())
+                || Objects.nonNull(request.wakeHeaderName()) || Objects.nonNull(request.wakeCooldownSeconds())
+                || Objects.nonNull(request.clearWakeCooldown())) {
+            forbidden(context, "Only administrators can change the wake URL, secret, header name, or cooldown");
+            return;
+        }
+        if (request.wakeChannelSlugs() == null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("wakeChannelSlugs",
+                    "wakeChannelSlugs is required; a blank value clears the extra channels")));
+            return;
+        }
+        final var problem = WakeRules.slugsProblem(request.wakeChannelSlugs());
+        if (problem != null) {
+            validationFailed(context, List.of(new ErrorResponse.Violation("wakeChannelSlugs", problem)));
+            return;
+        }
+        replaceOwnWakeChannels(context, caller, request.wakeChannelSlugs());
+    }
+
+    /**
+     * Stores an agent's own extra wake channels. A channel already on the list stays without a check. A
+     * channel that is new to it must be readable by the agent right now; a channel that does not exist is
+     * refused the same way, so the answer does not reveal whether a private channel exists.
+     */
+    private void replaceOwnWakeChannels(final HttpAdapter.RequestContext context, final WakeCaller caller,
+            final String wakeChannelSlugs) throws IOException {
+        final var current = services.wakeSettings().view(caller.agentId());
+        if (current.wasError()) {
+            notFound(context, "Agent not found");
+            return;
+        }
+        final var held = IdList.split(current.response().wakeChannelSlugs());
+        for (final var slug : IdList.split(WakeRules.normalizeSlugs(wakeChannelSlugs))) {
+            if (held.stream().noneMatch(slug::equalsIgnoreCase) && !canReadChannelSlug(caller.agentId(), slug)) {
+                forbidden(context, "Cannot wake on channel '" + slug + "': this agent cannot read it");
+                return;
+            }
+        }
+        final var updated = services.wakeSettings().replaceChannels(caller.agentId(), wakeChannelSlugs);
+        if (updated.wasError()) {
+            serverError(context, "Failed to update wake channels");
+            return;
+        }
+        if (!audit(context, caller.principal(), AuditPort.AGENT_WAKE_CHANNELS_SET, AGENT,
+                caller.agentId().toString())) {
+            return;
+        }
+        sendJson(context, 200, selfView(updated.response()));
+    }
+
+    private boolean canReadChannelSlug(final UUID agentId, final String slug) {
+        final var channel = services.channels().getBySlug(slug);
+        return channel.wasNoError() && services.channelAccess().canRead(agentId, channel.response().metadata().id());
     }
 
     /**

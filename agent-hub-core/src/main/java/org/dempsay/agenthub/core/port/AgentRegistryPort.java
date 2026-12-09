@@ -107,6 +107,22 @@ public interface AgentRegistryPort {
             String wakeHeaderName, String wakeChannelSlugs, String wakeChannelIds, Integer wakeCooldownSeconds);
 
     /**
+     * Replaces an agent's wake delivery settings and keeps its extra wake channels as they are stored at the
+     * moment of the write, so a concurrent change to the channels is not lost. Other fields and
+     * {@code wakeSeq} are kept.
+     *
+     * @param agentId agent metadata id
+     * @param wakeUrl wake URL, or null to clear
+     * @param wakeKey wake secret, or null to clear
+     * @param wakeHeaderName header name, or null for the default
+     * @param wakeCooldownSeconds per-agent cooldown override in seconds, or null to inherit board default
+     * @return updated agent, or failure when the agent does not exist
+     * @since 1.0.0
+     */
+    ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeDelivery(UUID agentId, String wakeUrl, String wakeKey,
+            String wakeHeaderName, Integer wakeCooldownSeconds);
+
+    /**
      * Replaces only an agent's extra wake channels. Other fields are kept.
      *
      * @param agentId agent metadata id

@@ -85,6 +85,13 @@ public class AgentRegistryService implements AgentRegistryPort {
     }
 
     @Override
+    public ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeDelivery(final UUID agentId, final String wakeUrl,
+            final String wakeKey, final String wakeHeaderName, final Integer wakeCooldownSeconds) {
+        return updateWithRetry(agentId, (final var agent) -> agent.withWake(
+                wakeUrl, wakeKey, wakeHeaderName, agent.wakeChannelSlugs(), wakeCooldownSeconds));
+    }
+
+    @Override
     public ExceptionalResponse<AetherPersisted<AgentDto>> updateWakeChannels(final UUID agentId,
             final String wakeChannelIds, final String wakeChannelSlugs) {
         return updateWithRetry(agentId,

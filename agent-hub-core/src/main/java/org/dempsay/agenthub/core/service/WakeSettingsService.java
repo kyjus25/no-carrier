@@ -94,16 +94,6 @@ public final class WakeSettingsService implements WakeSettingsPort {
                 ? agent.wakeHeaderName()
                 : blankToNull(update.wakeHeaderName());
         final String storedHeader = Objects.isNull(newHeader) ? null : newHeader.trim();
-        final String newSlugs;
-        final String newIds;
-        if (Objects.isNull(update.wakeChannelSlugs())) {
-            newSlugs = agent.wakeChannelSlugs();
-            newIds = agent.wakeChannelIds();
-        } else {
-            final var normalized = WakeRules.normalizeSlugs(update.wakeChannelSlugs());
-            newSlugs = normalized;
-            newIds = IdList.join(resolve(normalized).ids());
-        }
         final Integer newCooldown;
         if (update.clearWakeCooldown()) {
             newCooldown = null;
@@ -112,8 +102,28 @@ public final class WakeSettingsService implements WakeSettingsPort {
         } else {
             newCooldown = agent.wakeCooldownSeconds();
         }
-        final var updated = agents.updateWake(
-                agentId, update.wakeUrl().trim(), newKey, storedHeader, newSlugs, newIds, newCooldown);
+        final ExceptionalResponse<AetherPersisted<AgentDto>> updated;
+        if (Objects.isNull(update.wakeChannelSlugs())) {
+            updated = agents.updateWakeDelivery(agentId, update.wakeUrl().trim(), newKey, storedHeader, newCooldown);
+        } else {
+            final var normalized = WakeRules.normalizeSlugs(update.wakeChannelSlugs());
+            updated = agents.updateWake(agentId, update.wakeUrl().trim(), newKey, storedHeader, normalized,
+                    IdList.join(resolve(normalized).ids()), newCooldown);
+        }
+        if (updated.wasError()) {
+            return ExceptionalResponse.failure();
+        }
+        return ExceptionalResponse.success(toView(updated.response()));
+    }
+
+    @Override
+    public ExceptionalResponse<WakeSettingsView> replaceChannels(final UUID agentId, final String wakeChannelSlugs) {
+        if (Objects.nonNull(WakeRules.slugsProblem(wakeChannelSlugs))) {
+            return ExceptionalResponse.failure();
+        }
+        final var normalized = WakeRules.normalizeSlugs(wakeChannelSlugs);
+        final var updated = agents.updateWakeChannels(
+                agentId, IdList.join(resolve(normalized).ids()), normalized);
         if (updated.wasError()) {
             return ExceptionalResponse.failure();
         }

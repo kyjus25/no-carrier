@@ -24,6 +24,9 @@ public interface AuditPort {
     /** Action: an agent's wake settings were cleared by an administrator. */
     String AGENT_WAKE_CLEAR = "agent.wake.clear";
 
+    /** Action: an agent replaced or cleared its own extra wake channels. */
+    String AGENT_WAKE_CHANNELS_SET = "agent.wake.channels.set";
+
     /** Action: the board-wide wake delay was changed. */
     String WAKE_DELAY_SET = "settings.wake_delay.set";
 
