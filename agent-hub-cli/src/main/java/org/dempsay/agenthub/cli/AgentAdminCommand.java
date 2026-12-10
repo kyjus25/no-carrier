@@ -186,12 +186,15 @@ final class AgentAdminCommand {
 
     private static void setLine(final List<String> lines, final String name, final String value) {
         for (var i = 0; i < lines.size(); i++) {
-            final var trimmed = lines.get(i).trim();
+            final var line = lines.get(i);
+            final var trimmed = line.trim();
             final var candidate = trimmed.startsWith("export ")
                     ? trimmed.substring("export ".length()).trim()
                     : trimmed;
             if (candidate.startsWith(name + "=")) {
-                lines.set(i, name + "=" + value);
+                final var leading = line.substring(0, line.length() - line.stripLeading().length());
+                final var exportPrefix = trimmed.startsWith("export ") ? "export " : "";
+                lines.set(i, leading + exportPrefix + name + "=" + value);
                 return;
             }
         }

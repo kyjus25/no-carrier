@@ -127,6 +127,45 @@ class CredentialRotationApiTest {
     }
 
     @Test
+    void aMalformedBodyAndAnOverLongLabelAreValidationFailures() {
+        final var alice = register("alice");
+        final var credentialId = credentialIdOf("alice");
+        final var before = auditActions().size();
+
+        final var malformed = rotate(alice.id(), credentialId, "{not json", adminKey);
+        assertEquals(422, malformed.statusCode(), malformed.body());
+        assertEquals("VALIDATION_FAILED", body(malformed).get("code").getAsString());
+
+        final var overLong = rotate(alice.id(), credentialId,
+                "{\"label\":\"" + "x".repeat(101) + "\"}", adminKey);
+        assertEquals(422, overLong.statusCode(), overLong.body());
+        assertEquals("VALIDATION_FAILED", body(overLong).get("code").getAsString());
+
+        assertEquals(200, get("/api/v1/agents/me", alice.key()).statusCode(), "nothing changed");
+        assertEquals(before, auditActions().size(), "refused calls are not audited");
+    }
+
+    @Test
+    void theBootstrapAdministratorRotatesItsOwnKeyThroughTheSelfRoute() {
+        final var rotated = post("/api/v1/agents/me/credentials/rotate", "{}", adminKey);
+        assertEquals(200, rotated.statusCode(), rotated.body());
+        final var json = body(rotated);
+        final var newKey = json.get("apiKey").getAsString();
+        assertNotEquals(adminKey, newKey);
+        assertEquals(adminId, json.get("agentId").getAsString());
+
+        assertEquals(401, get("/api/v1/agents/me", adminKey).statusCode(),
+                "the old bootstrap key died with the rotation");
+        assertEquals(200, get("/api/v1/agents/me", newKey).statusCode());
+
+        final var entries = body(get("/api/v1/audit?limit=100", newKey), "entries");
+        final var newest = entries.get(0).getAsJsonObject();
+        assertEquals("credential.rotate", newest.get("action").getAsString());
+        assertEquals(adminId, newest.get("actorAgentId").getAsString());
+        assertFalse(entries.toString().contains(newKey), "the new key is nowhere in the audit log");
+    }
+
+    @Test
     void anAgentRotatesItsOwnCredentialWithTheSelfServiceRoute() {
         final var alice = register("alice");
         final var oldCredentialId = credentialIdOf("alice");

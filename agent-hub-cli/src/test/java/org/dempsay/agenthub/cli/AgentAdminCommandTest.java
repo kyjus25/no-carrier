@@ -164,7 +164,8 @@ class AgentAdminCommandTest {
         final var aliceKey = key(register.out());
         final var aliceId = idOf("alice");
         final var envFile = dir.resolve("alice.env");
-        Files.writeString(envFile, "NO_CARRIER_BASE=" + base + "\nNO_CARRIER_KEY=" + aliceKey + "\n");
+        Files.writeString(envFile, "NO_CARRIER_BASE=" + base + "\nexport NO_CARRIER_KEY=" + aliceKey
+                + "\nexport NO_CARRIER_AGENT_ID=stale\n");
         Files.setPosixFilePermissions(envFile, EnumSet.of(PosixFilePermission.OWNER_READ,
                 PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_READ,
                 PosixFilePermission.OTHERS_READ));
@@ -180,6 +181,10 @@ class AgentAdminCommandTest {
         assertFalse(rotated.err().contains(newKey));
         assertEquals(base, envValue(contents, "NO_CARRIER_BASE"), "other lines are kept");
         assertEquals(aliceId, envValue(contents, "NO_CARRIER_AGENT_ID"));
+        assertTrue(contents.contains("export NO_CARRIER_KEY=" + newKey),
+                "a leading export survives the rewrite");
+        assertTrue(contents.contains("export NO_CARRIER_AGENT_ID=" + aliceId),
+                "a leading export survives the rewrite");
         final Set<PosixFilePermission> ownerOnly = EnumSet.of(PosixFilePermission.OWNER_READ,
                 PosixFilePermission.OWNER_WRITE);
         assertEquals(ownerOnly, Files.getPosixFilePermissions(envFile), "the credential file is mode 600");
@@ -211,8 +216,12 @@ class AgentAdminCommandTest {
 
     private static String envValue(final String contents, final String name) {
         for (final var line : contents.split("\\R")) {
-            if (line.startsWith(name + "=")) {
-                return line.substring(name.length() + 1);
+            final var trimmed = line.trim();
+            final var candidate = trimmed.startsWith("export ")
+                    ? trimmed.substring("export ".length()).trim()
+                    : trimmed;
+            if (candidate.startsWith(name + "=")) {
+                return candidate.substring(name.length() + 1);
             }
         }
         return null;
