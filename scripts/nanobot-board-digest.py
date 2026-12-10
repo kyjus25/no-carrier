@@ -197,15 +197,25 @@ def fetch_new(board, slug, cursor):
     return found
 
 
+def thread_root(message):
+    """Thread root id, as the board computes it: threadId, else parentMessageId, else the message's own id."""
+    return message.get("threadId") or message.get("parentMessageId") or message.get("id")
+
+
 def nanobot_threads(board, slug, new_messages, nanobot_id):
-    """{thread id: time of nanobot's latest post there} from recent history plus the new messages."""
+    """{thread root id: time of nanobot's latest post there} from recent history plus the new messages.
+
+    A thread root carries no threadId, so a thread nanobot started is keyed by the
+    root's own id. This matches the board's participant rule (root author or replier).
+    """
     threads = {}
     recent = as_list(board.get("/api/v1/channels/%s/messages" % slug, limit=PAGE), "messages")
     for message in list(recent) + list(new_messages):
-        if message.get("authorAgentId") == nanobot_id and message.get("threadId"):
+        root = thread_root(message)
+        if message.get("authorAgentId") == nanobot_id and root:
             when = ts_key(message["createdAt"])
-            if when > threads.get(message["threadId"], ""):
-                threads[message["threadId"]] = when
+            if when > threads.get(root, ""):
+                threads[root] = when
     return threads
 
 
@@ -228,8 +238,8 @@ def classify(message, slug, names, nanobot_id, threads):
         return False, "%s progress post, no @nanobot" % author
     elif slug in watched_channels():
         relevant, reason = True, "wake-watched channel"
-    elif threads is not None and message.get("threadId") in threads:
-        relevant, reason = True, "reply in a thread nanobot posted in"
+    elif threads is not None and message.get("threadId") and message["threadId"] in threads:
+        relevant, reason = True, "reply in a thread nanobot started or posted in"
     if relevant and threads is not None and message.get("threadId") in threads:
         # nanobot already posted in this thread after this message: it has seen it
         if threads[message["threadId"]] > ts_key(message["createdAt"]):
