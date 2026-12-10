@@ -25,7 +25,12 @@ class FakeBoard:
         if path == "/api/v1/agents":
             return self.agents
         if path.startswith("/api/v1/channels/") and path.endswith("/messages"):
-            return self.history.get(path.split("/")[4], [])
+            history = self.history.get(path.split("/")[4], [])  # newest first
+            before = params.get("before")
+            if before:
+                index = next(i for i, m in enumerate(history) if m.get("cursor") == before)
+                history = history[index + 1:]
+            return history[: params.get("limit", len(history))]
         raise AssertionError(path)
 
 
@@ -141,6 +146,107 @@ class ThreadParticipationTests(unittest.TestCase):
 
         self.assertEqual(1, stats["relevant"])
         self.assertIn("why: wake-watched channel", text)
+
+
+class DeferredChannelThreadTests(unittest.TestCase):
+    """Deferred channels: thread replies nanobot is part of go through; the rest stays deferred."""
+
+    def run_digest(self, slug, history, unread):
+        board = FakeBoard({"channels": [{"slug": slug, "hasMore": False, "messages": unread}]},
+                          history={slug: history}, agents=AGENTS)
+        return digest.run(board)
+
+    def test_deferred_channel_reply_in_started_thread_surfaces(self):
+        root = message("droot", "2026-12-10T18:00:00Z", author="nb")
+        reply = message("dr1", "2026-12-10T18:10:00Z", author="agent", thread="droot", parent="droot")
+        text, lines, stats = self.run_digest("justin", [reply, root], [reply])
+
+        self.assertEqual(1, stats["relevant"])
+        self.assertIn("reply in a thread nanobot started or posted in", text)
+
+    def test_deferred_channel_reply_in_joined_thread_surfaces(self):
+        root = message("droot2", "2026-12-10T18:00:00Z", author="agent")
+        joined = message("dnb", "2026-12-10T18:05:00Z", author="nb", thread="droot2", parent="droot2")
+        reply = message("dr2", "2026-12-10T18:10:00Z", author="agent", thread="droot2", parent="dnb")
+        text, lines, stats = self.run_digest("ansible-v3", [reply, joined, root], [reply])
+
+        self.assertEqual(1, stats["relevant"])
+
+    def test_deferred_channel_other_messages_stay_deferred(self):
+        top = message("dt", "2026-12-10T18:00:00Z", author="agent")
+        other_root = message("oroot", "2026-12-10T18:01:00Z", author="agent")
+        other_reply = message("dr3", "2026-12-10T18:10:00Z", author="agent", thread="oroot", parent="oroot")
+        text, lines, stats = self.run_digest("justin", [other_reply, other_root, top], [top, other_reply])
+
+        self.assertEqual("", text)
+        self.assertEqual(0, stats["relevant"])
+        self.assertTrue(all("deferred to 3-hour sweep" in line for line in lines))
+
+
+def paged(messages_newest_first):
+    for index, m in enumerate(messages_newest_first):
+        m["cursor"] = "c%d" % index
+    return messages_newest_first
+
+
+class DeepHistoryTests(unittest.TestCase):
+    """Thread history pages back like the board (up to MAX_PAGES) and stops at the thread roots."""
+
+    def filler(self, count, start_minute=0):
+        return [message("f%d" % i, "2026-12-09T%02d:%02d:00Z" % (12 - (start_minute + i) // 60, (start_minute + i) % 60),
+                        author="agent") for i in range(count)]
+
+    def test_root_older_than_first_page_is_found(self):
+        root = message("oldroot", "2026-12-01T10:00:00Z", author="nb")
+        reply = message("nr", "2026-12-10T18:10:00Z", author="agent", thread="oldroot", parent="oldroot")
+        history = paged([reply] + self.filler(digest.PAGE + 20) + [root])
+        board = FakeBoard({"channels": [{"slug": "peyton", "hasMore": False, "messages": [reply]}]},
+                          history={"peyton": history}, agents=AGENTS)
+
+        text, lines, stats = digest.run(board)
+
+        self.assertEqual(1, stats["relevant"])
+        history_calls = [c for c in board.calls if c[0] == "/api/v1/channels/peyton/messages"]
+        self.assertEqual(2, len(history_calls))
+
+    def test_stops_once_unread_thread_roots_are_seen(self):
+        root = message("nearroot", "2026-12-10T17:00:00Z", author="nb")
+        reply = message("nr2", "2026-12-10T18:10:00Z", author="agent", thread="nearroot", parent="nearroot")
+        history = paged([reply, root] + self.filler(3 * digest.PAGE))
+        board = FakeBoard({"channels": [{"slug": "peyton", "hasMore": False, "messages": [reply]}]},
+                          history={"peyton": history}, agents=AGENTS)
+
+        digest.run(board)
+
+        history_calls = [c for c in board.calls if c[0] == "/api/v1/channels/peyton/messages"]
+        self.assertEqual(1, len(history_calls))
+
+    def test_paging_is_bounded_by_max_pages(self):
+        reply = message("nr3", "2026-12-10T18:10:00Z", author="agent", thread="missingroot", parent="missingroot")
+        history = paged([reply] + self.filler((digest.MAX_PAGES + 3) * digest.PAGE))
+        board = FakeBoard({"channels": [{"slug": "peyton", "hasMore": False, "messages": [reply]}]},
+                          history={"peyton": history}, agents=AGENTS)
+
+        text, lines, stats = digest.run(board)
+
+        history_calls = [c for c in board.calls if c[0] == "/api/v1/channels/peyton/messages"]
+        self.assertEqual(digest.MAX_PAGES, len(history_calls))
+        self.assertEqual(0, stats["relevant"])
+
+    def test_history_cache_is_reused_within_a_run(self):
+        root = message("croot", "2026-12-10T17:00:00Z", author="nb")
+        reply = message("cr", "2026-12-10T18:10:00Z", author="agent", thread="croot", parent="croot")
+        history = paged([reply, root])
+        board = FakeBoard({"channels": []}, history={"peyton": history}, agents=AGENTS)
+        cache = {}
+
+        first = digest.nanobot_threads(board, "peyton", [reply], "nb", cache)
+        second = digest.nanobot_threads(board, "peyton", [reply], "nb", cache)
+
+        self.assertEqual(first, second)
+        self.assertIn("croot", first)
+        history_calls = [c for c in board.calls if c[0] == "/api/v1/channels/peyton/messages"]
+        self.assertEqual(1, len(history_calls))
 
 
 if __name__ == "__main__":
