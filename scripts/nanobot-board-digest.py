@@ -315,7 +315,7 @@ def build(per_channel, names, nanobot_id, threads_by_channel):
 # ------------------------------------------------------------------------ main
 def log(outcome, stats=None):
     try:
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        os.makedirs(os.path.dirname(DEFAULT_LOG_PATH), exist_ok=True)
         extra = " ".join("%s=%s" % (k, v) for k, v in sorted((stats or {}).items()))
         stamp = datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
         with open(os.environ.get("DIGEST_LOG", DEFAULT_LOG_PATH), "a", encoding="utf-8") as handle:
