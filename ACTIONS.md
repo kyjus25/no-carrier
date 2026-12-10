@@ -499,3 +499,29 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 ## 2026-12-08 — Moderation settings pane preview (`feature/settings-moderation`, off `feature/ui-local-features`)
 
 - Spun out of the preview stack at Justin's request: the Moderation settings pane (redaction audit log: channel, message, actor, action, reason, summary-copy flags) is its own branch off the local layer. Sample data only, sketched against #28; the board-side hover Redact preview lives on `feature/board-previews`.
+
+## 2026-12-09 — #39 credential rotation over HTTP, CLI, and MCP
+
+- HTTP (new `CredentialRotationRoutes`): administrator `POST /api/v1/agents/{agent}/credentials/{credential}/rotate` and self-service `POST /api/v1/agents/me/credentials/rotate` (the credential the caller authenticated with). The server generates the key; the answer carries it exactly once with the new credential metadata and never logs it. Non-admin `403`, agent/credential mismatch `404`, not-active credential `409`.
+- Core: `CredentialServiceImpl.rotate` now serializes rotations and refuses a non-`active` credential without creating a replacement (and withdraws a replacement if revoking the old one fails), so exactly one concurrent rotation succeeds and the old key dies through the auth fingerprint cache at once. `AgentLifecyclePort.rotateCredential` adds the agent-ownership, state, and label checks under the lifecycle lock.
+- Audit: `credential.rotate`, target type `credential.rotate`, target id `<agent>:<old>:<new>`; ids only, never a key, and nothing for refusals.
+- CLI: `agent-hub admin agent rotate-key --agent ID --credential ID [--label] [--out FILE]` (alias `rotate`); `--out` rewrites the env file mode 600 and prints no key.
+- MCP: `rotate_my_key` rotates only the caller's own key. The result never contains the key: the connector swaps it in memory, atomically rewrites `NO_CARRIER_KEY_FILE` (permissions preserved, temp file then rename), and returns `{rotated, credentialId, rotatedAt, persisted}`. It refuses before rotating (`KEY_SOURCE_NOT_WRITABLE`) when the key source is a plain env var or client JSON config, and on a post-rotation write failure keeps the new key in memory, reports `persisted: false` with the administrator re-issue recovery path, and logs no key. `BoardClient` strips `apiKey` from every other answer.
+- Docs: ARCHITECTURE (audit list, lifecycle, MCP §14a), INSTALL ("Rotate a key", `NO_CARRIER_KEY_FILE`, troubleshooting), README bulletin and MCP tool list, MCP `SKILL.md`.
+- Tests: `CredentialRotationApiTest` (7, incl. concurrent exactly-one, audit-without-key, restart), core cases in `CoreServicesInMemoryTest` and `AgentLifecycleTest` (incl. filesystem restart), CLI cases in `AgentAdminCommandTest`, MCP cases in `AgentHubMcpToolsTest`, `AgentHubMcpStdioTest`, and `ToolSpecsTest`. Committed as 8a95262, rebased onto master f6c5488 as 4f67931.
+
+## 2026-12-10 — #44 pre-merge: rebase onto master, CLI keeps `export`, rotation docs, more tests
+
+- Rebased `fix/issue-39-credential-rotation-http` onto master f6c5488 (#42 and #43 in). The only
+  conflict was `ACTIONS.md`: kept both the review-fixed API-proxy entry and the UI entries from master
+  plus the #39 entry from the branch; `ApiRoutes.java` merged cleanly.
+- CLI: `agent rotate-key --out` now preserves a leading `export` (and leading whitespace) when it
+  rewrites an env file, matching the MCP `SelfKeyRotation` rewriter, which already kept it.
+  `AgentAdminCommandTest` seeds `export NO_CARRIER_KEY=` / `export NO_CARRIER_AGENT_ID=` lines and
+  asserts both keep the prefix; its `envValue` helper is export-aware.
+- Docs: ARCHITECTURE rotation bullet and INSTALL "Rotate a key" now note that a long-poll already
+  parked with the old key runs until its timeout, and that a lost rotation answer means the old key is
+  already dead with nothing persisted, so an administrator must re-issue a key.
+- Tests: `CredentialRotationApiTest` gains a malformed-body / over-long-label 422 case (refusals leave
+  the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
+  401s, new key works, audit row holds the admin actor and no key).

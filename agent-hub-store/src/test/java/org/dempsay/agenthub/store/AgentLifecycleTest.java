@@ -209,6 +209,73 @@ class AgentLifecycleTest {
     }
 
     @Test
+    void rotationReplacesTheKeyAndRevokesTheOldOneAtOnce() {
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(auth.authenticate("alice-key").wasNoError(), "warms the authentication cache");
+
+        final var rotated = lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key");
+        assertTrue(rotated.succeeded(), rotated.message());
+        assertNotNull(rotated.value());
+        final var replacement = rotated.value();
+        assertEquals("active", replacement.resource().state());
+        assertEquals("key-alice-key", replacement.resource().label(), "a null label keeps the old one");
+        assertFalse(replacement.metadata().id().equals(oldCredential.toString()));
+
+        assertTrue(auth.authenticate("alice-key").wasError(), "a cached key must not outlive its rotation");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError());
+        assertEquals(List.of("active", "revoked"), credentialStates(alice).stream().sorted().toList());
+
+        assertEquals("CONFLICT", lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-third-key").code(),
+                "the old credential is already revoked");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError());
+
+        final var relabelled = lifecycle.rotateCredential(aliceId, UUID.fromString(replacement.metadata().id()),
+                "second-key", "alice-third-key");
+        assertTrue(relabelled.succeeded(), relabelled.message());
+        assertEquals("second-key", relabelled.value().resource().label());
+        assertTrue(auth.authenticate("alice-new-key").wasError());
+        assertTrue(auth.authenticate("alice-third-key").wasNoError());
+    }
+
+    @Test
+    void rotationRefusesMismatchRevokedAndBlankKeys() {
+        final var alice = newAgent("alice", "alice-key");
+        final var bob = newAgent("bob", "bob-key");
+        final var aliceId = UUID.fromString(alice);
+        final var aliceCredential = UUID.fromString(credentialIds(alice).get(0));
+
+        assertEquals("NOT_FOUND", lifecycle.rotateCredential(UUID.fromString(bob), aliceCredential, null, "x-key")
+                .code(), "a credential is addressed through its own agent");
+        assertEquals("NOT_FOUND", lifecycle.rotateCredential(aliceId, UUID.randomUUID(), null, "x-key").code());
+        assertEquals("VALIDATION", lifecycle.rotateCredential(aliceId, aliceCredential, null, " ").code());
+        assertEquals("VALIDATION",
+                lifecycle.rotateCredential(aliceId, aliceCredential, "x".repeat(101), "x-key").code());
+        assertTrue(auth.authenticate("alice-key").wasNoError(), "nothing changed");
+
+        assertTrue(lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").succeeded());
+        assertEquals("CONFLICT", lifecycle.rotateCredential(aliceId, aliceCredential, null, "x-key").code(),
+                "a revoked credential cannot be rotated");
+        assertFalse(auth.authenticate("x-key").wasNoError());
+    }
+
+    @Test
+    void aRotationSurvivesARestart(@TempDir final Path root) {
+        bind(new FsAgentDtoStore(root), new FsAgentCredentialDtoStore(root));
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key").succeeded());
+
+        bind(new FsAgentDtoStore(root), new FsAgentCredentialDtoStore(root));
+
+        assertTrue(auth.authenticate("alice-key").wasError(), "the old key stays dead");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError(), "the replacement survives");
+        assertEquals(List.of("active", "revoked"), credentialStates(alice).stream().sorted().toList());
+    }
+
+    @Test
     void inventoryListsEveryAgentWithRolesCredentialStatesAndNoSecrets() {
         final var admin = newAgent("admin", "admin-key");
         final var bob = newAgent("Bob", "bob-key");

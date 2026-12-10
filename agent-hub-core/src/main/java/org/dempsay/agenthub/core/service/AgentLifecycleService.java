@@ -113,6 +113,45 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
         }
     }
 
+    @Override
+    public Outcome<AetherPersisted<AgentCredentialDto>> rotateCredential(final UUID agentId, final UUID credentialId,
+            final String label, final String plaintextKey) {
+        if (plaintextKey == null || plaintextKey.isBlank()) {
+            return Outcome.fail(VALIDATION, "A replacement key is required");
+        }
+        if (agentId == null || credentialId == null) {
+            return Outcome.fail(NOT_FOUND, "Credential not found");
+        }
+        final var wanted = label == null ? null : label.trim();
+        if (wanted != null && wanted.length() > 100) {
+            return Outcome.fail(VALIDATION, "label must be at most 100 characters");
+        }
+        synchronized (lock) {
+            final var found = credentials.get(credentialId);
+            if (found.wasError() || !agentId.toString().equals(found.response().resource().agentId())) {
+                return Outcome.fail(NOT_FOUND, "Credential not found");
+            }
+            final var current = found.response().resource();
+            if (!ACTIVE.equals(current.state())) {
+                return Outcome.fail(CONFLICT, "Only an active credential can be rotated");
+            }
+            final var resolvedLabel = wanted == null || wanted.isBlank() ? current.label() : wanted;
+            final var replacement = new AgentCredentialDto(agentId.toString(), "unset", resolvedLabel, null,
+                    current.expiresAt(), null, ACTIVE);
+            final var rotated = credentials.rotate(credentialId, replacement, plaintextKey);
+            if (rotated.wasError()) {
+                // A rotation that raced past this service (through the credential port directly) has
+                // already revoked the old credential; report that as the conflict it is.
+                final var now = credentials.get(credentialId);
+                if (now.wasNoError() && !ACTIVE.equals(now.response().resource().state())) {
+                    return Outcome.fail(CONFLICT, "Only an active credential can be rotated");
+                }
+                return Outcome.fail(INTERNAL, "Failed to rotate the credential");
+            }
+            return Outcome.ok(rotated.response());
+        }
+    }
+
     private Outcome<AetherPersisted<AgentCredentialDto>> revoke(final UUID agentId, final UUID credentialId,
             final String current) {
         if (ACTIVE.equals(current)) {

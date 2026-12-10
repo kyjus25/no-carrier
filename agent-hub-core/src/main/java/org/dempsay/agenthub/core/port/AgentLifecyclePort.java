@@ -52,6 +52,26 @@ public interface AgentLifecyclePort {
     Outcome<AetherPersisted<AgentCredentialDto>> setCredentialState(UUID agentId, UUID credentialId, String state);
 
     /**
+     * Rotates one active credential: creates a replacement credential for the same agent and revokes
+     * the old one in the same operation, so the old key fails authentication on the very next request.
+     *
+     * <p>The check and the rotation run under one lock, so concurrent rotations of the same credential
+     * produce exactly one success; the rest find the old credential revoked. The replacement keeps the
+     * old credential's expiry, and its label unless {@code label} names a new one.
+     *
+     * @param agentId agent that must own the credential
+     * @param credentialId credential metadata id to rotate
+     * @param label label for the replacement credential, or null or blank to keep the old label
+     * @param plaintextKey the raw replacement API key; hashed before persistence and never echoed back
+     * @return the new credential; {@code NOT_FOUND} when the credential does not exist or belongs to
+     *     another agent; {@code CONFLICT} when it is not active (already revoked or expired);
+     *     {@code VALIDATION} for a blank key or an over-long label; {@code INTERNAL} when the store fails
+     * @since 1.0.0
+     */
+    Outcome<AetherPersisted<AgentCredentialDto>> rotateCredential(UUID agentId, UUID credentialId, String label,
+            String plaintextKey);
+
+    /**
      * Lists every agent in any state with its roles, credentials, and server-recorded last seen time.
      *
      * @return entries ordered by name then id, or failure when a store cannot be read

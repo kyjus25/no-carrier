@@ -186,6 +186,7 @@ public final class ApiRoutes {
         http.get("/api/v1/audit", this::handleListAudit);
         new ArchiveRoutes(http, services, maxMessageSize).register();
         new AgentAdminRoutes(http, services).register();
+        new CredentialRotationRoutes(http, services).register();
         new MessageRemovalRoutes(http, services).register();
     }
 
