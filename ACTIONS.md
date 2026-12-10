@@ -525,3 +525,27 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 - Tests: `CredentialRotationApiTest` gains a malformed-body / over-long-label 422 case (refusals leave
   the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
   401s, new key works, audit row holds the admin actor and no key).
+
+## 2026-12-10 — #38 seed a fresh board's admin key from the environment
+
+- `AppConfig` gains an `adminKeySeed` component resolved from `AGENT_HUB_ADMIN_KEY` (inline wins
+  when both are set) or `AGENT_HUB_ADMIN_KEY_FILE` (trailing newline trimmed; for Docker secrets).
+  Validation: trimmed, at least 16 characters (the CLI's `MIN_KEY_LENGTH`), printable ASCII with no
+  spaces; blank or unset means "no seed". Invalid values fail at config time with an error that
+  never carries the key. `toString()` redacts the seed as `adminKeySeed=[set]`.
+- `HubRuntime.start` seeds from the config only when `bootstrap().adminExists()` is false; with an
+  existing admin and a seed it logs a generic warning (no key) and keeps the existing key. With no
+  seed the generated 32-char hex key behavior is unchanged.
+- `AgentHubApp` suppresses the one-time key banner when a seed was supplied (Docker logs capture
+  stdout); it prints a note that the key was seeded from the environment instead.
+- Docs: INSTALL (env-var note, "Choosing your own administrator key" section, compose example,
+  troubleshooting row, dropped the #22 "not supported yet" bullet), DOCKERHUB (env section and
+  compose example), RELEASE (4b and the compose example; dropped the #22 "not decided yet" bullet),
+  and the repo `docker-compose.yml`. The Dockerfile needs no change: it bakes no secret; the key
+  arrives at runtime only.
+- Tests: `AdminKeySeedTest` (seeded fresh store works as admin; no seed keeps the generated-key
+  behavior; existing key preserved with a warning that carries no key) and `AppConfigAdminKeyTest`
+  (inline/file resolution, precedence, blank, invalid-key messages, unreadable file, `toString`
+  redaction, `_FILE` end-to-end). 13 new tests, all green; full `mvn -DskipDocker package` green on
+  JDK 21. Note: running `-pl agent-hub-app` without `-am` resolves stale sibling artifacts from
+  `~/.m2` and fails unrelated tests; always use `-am` or the full reactor.
