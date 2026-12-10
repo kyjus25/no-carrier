@@ -18,12 +18,23 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import org.dempsay.agenthub.app.config.AppConfig;
+import org.dempsay.agenthub.app.http.ApiRoutes;
+import org.dempsay.agenthub.app.http.HttpAdapter;
+import org.dempsay.agenthub.core.port.AuditPage;
+import org.dempsay.agenthub.core.port.AuditPort;
+import org.dempsay.agenthub.core.port.AuthPrincipal;
+import org.dempsay.agenthub.store.HubServiceGraph;
+import org.dempsay.utils.exceptional.api.ExceptionalResponse;
 import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -138,6 +149,59 @@ class CredentialRotationApiTest {
         assertEquals(alice.id() + ":" + oldCredentialId + ":" + json.get("credentialId").getAsString(),
                 newest.get("targetId").getAsString());
         assertFalse(audit().toString().contains(newKey));
+    }
+
+    @Test
+    void rotationStillReturnsTheNewKeyWhenItsAuditEntryCannotBeStored() throws Exception {
+        final var alice = register("alice");
+        final var oldCredentialId = credentialIdOf("alice");
+        final var real = runtime.graph();
+        final var failingGraph = new HubServiceGraph(real.agents(), real.credentials(), real.channels(),
+                real.messages(), real.auth(), real.authorization(), real.notifications(), real.bootstrap(),
+                real.wakeSettings(), real.readCursors(), real.archive(),
+                new FailingRotationAudit(real.audit()), real.channelAccess(), real.lifecycle(),
+                real.memberships());
+        final var pinger = new WakePinger();
+        final var http = new HttpAdapter(0, AppConfig.LOOPBACK);
+        final var savedBase = base;
+        final var handler = new CapturingLogHandler();
+        final var rotationLogger = Logger.getLogger("org.dempsay.agenthub.app.http.CredentialRotationRoutes");
+        rotationLogger.addHandler(handler);
+        try {
+            new ApiRoutes(http, failingGraph, AppConfig.DEFAULT_MAX_MESSAGE_SIZE, new ChannelWakeups(), pinger)
+                    .register();
+            http.start();
+            base = "http://127.0.0.1:" + http.port();
+
+            final var rotated = post("/api/v1/agents/me/credentials/rotate", "{}", alice.key());
+            assertEquals(200, rotated.statusCode(), rotated.body());
+            final var json = body(rotated);
+            final var newKey = json.get("apiKey").getAsString();
+            final var newCredentialId = json.get("credentialId").getAsString();
+            assertNotEquals(alice.key(), newKey);
+            assertNotEquals(oldCredentialId, newCredentialId);
+            assertEquals(oldCredentialId, json.get("oldCredentialId").getAsString());
+            assertEquals(1, rotated.body().split(newKey, -1).length - 1, "the key is shown exactly once");
+
+            assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode());
+            assertEquals(200, get("/api/v1/agents/me", newKey).statusCode());
+
+            assertTrue(handler.records().stream().anyMatch((final var record) -> Level.WARNING.equals(record.getLevel())),
+                    "the audit failure is logged as a warning");
+            assertTrue(handler.records().stream().noneMatch((final var record) -> record.getMessage().contains(newKey)),
+                    "the new key is nowhere in the logs");
+            assertTrue(handler.records().stream().noneMatch((final var record) -> record.getMessage().contains(alice.key())),
+                    "the old key is nowhere in the logs");
+            assertFalse(auditActions().contains("credential.rotate"), "no audit row was stored");
+            final var auditText = audit().toString();
+            assertFalse(auditText.contains(newKey), "the new key is nowhere in the audit log");
+            assertFalse(auditText.contains(alice.key()), "the old key is nowhere in the audit log");
+        } finally {
+            rotationLogger.removeHandler(handler);
+            base = savedBase;
+            pinger.close();
+            http.close();
+        }
     }
 
     @Test
@@ -338,5 +402,48 @@ class CredentialRotationApiTest {
     }
 
     private record Agent(String id, String key) {
+    }
+
+    private static final class FailingRotationAudit implements AuditPort {
+        private final AuditPort delegate;
+
+        FailingRotationAudit(final AuditPort delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ExceptionalResponse<Boolean> record(final AuthPrincipal actor, final String action,
+                final String targetType, final String targetId) {
+            return AuditPort.CREDENTIAL_ROTATE.equals(action) ? ExceptionalResponse.failure()
+                    : delegate.record(actor, action, targetType, targetId);
+        }
+
+        @Override
+        public ExceptionalResponse<AuditPage> list(final String before, final int limit) {
+            return delegate.list(before, limit);
+        }
+    }
+
+    private static final class CapturingLogHandler extends Handler {
+        private final List<LogRecord> records = new ArrayList<>();
+
+        @Override
+        public void publish(final LogRecord record) {
+            if (record != null) {
+                records.add(record);
+            }
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
+
+        List<LogRecord> records() {
+            return records;
+        }
     }
 }

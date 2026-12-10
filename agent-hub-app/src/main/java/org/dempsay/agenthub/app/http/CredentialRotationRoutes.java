@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 import com.google.gson.annotations.SerializedName;
 
@@ -26,6 +27,7 @@ import org.dempsay.utils.exceptional.api.ExceptionalSupplier;
  * @since 1.0.0
  */
 final class CredentialRotationRoutes {
+    private static final Logger LOG = Logger.getLogger(CredentialRotationRoutes.class.getName());
     private static final String AGENT = "agent";
     private static final String CREDENTIAL = "credential";
     private static final int MAX_LABEL = 100;
@@ -92,10 +94,13 @@ final class CredentialRotationRoutes {
         }
         final var rotated = outcome.value();
         final var newCredentialId = rotated.metadata().id();
-        if (!AuditRecording.record(http, services, context, principal, AuditPort.CREDENTIAL_ROTATE,
+        // Unlike other audited actions, a failed audit row must not fail this answer: the old
+        // credential is already revoked, so a 500 would strand the caller without the new key.
+        if (!AuditRecording.tryRecord(services, principal, AuditPort.CREDENTIAL_ROTATE,
                 AuditPort.CREDENTIAL_ROTATE_TARGET,
                 agentId.toString() + ":" + credentialId.toString() + ":" + newCredentialId)) {
-            return;
+            LOG.warning("credential rotation audit entry could not be stored for agent " + agentId
+                    + " credential " + credentialId + " replacement " + newCredentialId);
         }
         final var resource = rotated.resource();
         final var view = new CredentialView(newCredentialId, resource.agentId(), resource.label(), resource.state(),
