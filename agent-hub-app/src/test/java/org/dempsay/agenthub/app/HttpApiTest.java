@@ -433,6 +433,9 @@ class HttpApiTest {
     void consoleShellNeverContainsTheApiKey() throws Exception {
         final var shell = get("/", null, null).body();
         assertFalse(shell.contains(adminKey), "the console shell must not embed a credential");
+        assertFalse(shell.contains("__AGENT_HUB_VERSION__"), "the POM version token must be substituted at serve time");
+        assertTrue(shell.matches("(?s).*Settings</h3>\\s*<span[^>]*>[0-9]+\\.[0-9]+\\.[0-9]+[^<]*</span>.*"),
+                "the console shell should show the POM version next to Settings");
     }
 
     @Test
