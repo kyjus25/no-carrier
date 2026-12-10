@@ -904,19 +904,28 @@ public final class ApiRoutes {
             forbidden(context, "Listing archived channels requires administrator credentials");
             return;
         }
-        final var result = services.channels().listPublic();
+        final var result = services.channels().listActive();
         if (result.wasError()) {
             serverError(context, "Failed to list channels");
             return;
         }
-        final var listed = new ArrayList<>(result.response());
+        final var listed = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channel : result.response()) {
+            if (canAccessChannel(principal, channel)) {
+                listed.add(channel);
+            }
+        }
         if (includeArchived) {
             final var archived = services.channels().listArchived();
             if (archived.wasError()) {
                 serverError(context, "Failed to list channels");
                 return;
             }
-            listed.addAll(archived.response());
+            for (final var channel : archived.response()) {
+                if (canAccessChannel(principal, channel)) {
+                    listed.add(channel);
+                }
+            }
         }
 
         sendJson(context, 200, listed.stream().map(ApiRoutes::toApiChannel).collect(Collectors.toList()));
