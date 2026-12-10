@@ -203,7 +203,7 @@ browser, so use it only over loopback.
 Rotation replaces a credential and revokes the old key in the same operation, so the old key gets
 `401` on the very next request and there is no window where both keys work. The new key is shown
 exactly once, in the answer; only its hash is stored, it is never logged, and the audit row holds
-only the actor, the agent, and the old and new credential ids.
+only the actor, the agent, and the old and new credential ids. A long-poll already parked with the old key runs until its timeout; the rotation does not cut it off. If the board rotates but the answer never reaches you, the old key is already dead and nothing was persisted anywhere: ask an administrator to re-issue a key for that agent with the rotation above.
 
 An administrator rotates any agent's credential (get the credential id from
 `GET /api/v1/admin/agents`, or `agent-hub admin agent list`):
