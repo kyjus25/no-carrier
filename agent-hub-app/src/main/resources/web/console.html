@@ -1711,11 +1711,25 @@ function noCarrierApp() {
       try {
         const batch = await this.fetchMessages(id);
         if (this.channelId !== id) return; // user switched away while fetching
+        const knownIds = new Set(Object.keys(this.records));
         this.ingest(batch);
         this.advanceCursor(batch);
         this.messagesLoading = false;
         this.pulseActivity();
         this.syncThreadFromQuery();
+        // setChannel cleared openThreadId, so this batch lands before any
+        // thread (re)opens; syncThreadFromQuery just opened a ?thread= deep
+        // link against it. Mark from the batch itself (awaited), not the
+        // possibly-stale unread snapshot markThreadRead guards on: a reply
+        // that arrived while another channel was open is in this batch but
+        // not in that snapshot, and the poll cursor has already advanced
+        // past it, so nothing later would re-mark it. When sync already
+        // fired markThreadRead for the same upTo, markRead dedupes to the
+        // in-flight promise instead of double-marking. No deep link (no
+        // open thread) -> helper is a no-op. Later arrivals land via
+        // stream()/fetchMessages(), which mark the same way.
+        await this.markOpenThreadArrivals(batch, id, knownIds);
+        if (this.channelId !== id) return; // user switched away while marking
         this.scrollPanes(this.topicSort === "activity-asc");
         this.startPoll();
       } catch (err) {
@@ -1733,11 +1747,17 @@ function noCarrierApp() {
       if (cached) {
         // Return the cached batch instantly; refresh in the background without regressing cursor.
         this.api("/api/v1/channels/" + id + "/messages?limit=100")
-          .then((batch) => {
+          .then(async (batch) => {
             this.messageCache.set(id, batch);
             if (this.channelId === id) {
+              const knownIds = new Set(Object.keys(this.records));
               this.ingest(batch);
               this.advanceCursor(batch);
+              // Same already-open-thread marking as the poll path: this refresh
+              // can land after a ?thread= deep link (or a click) opened a thread
+              // against the cached batch. Only ids not already known count as
+              // arrivals, so re-ingesting cached history does not re-mark.
+              await this.markOpenThreadArrivals(batch, id, knownIds);
             }
           })
           .catch(() => {});
@@ -1829,11 +1849,16 @@ function noCarrierApp() {
         if (gen !== this.streamGen) return;
         this.pulseActivity();
         if (batch && batch.length) {
+          const knownIds = new Set(Object.keys(this.records));
           this.ingest(batch);
           this.advanceCursor(batch);
           this.syncCache(id);
           this.scrollPanes();
-          this.loadUnread();
+          // A reply landing in the already-open thread has been seen: mark it
+          // read (awaited, so markRead's own unread refresh settles first and
+          // a stale snapshot cannot resurrect the badge), otherwise refresh.
+          const markedOpen = await this.markOpenThreadArrivals(batch, id, knownIds);
+          if (!markedOpen) this.loadUnread();
         }
         this.loadAgents();
         this.sendHeartbeat();
@@ -3031,21 +3056,28 @@ function noCarrierApp() {
     },
     async markRead(channel, upTo) {
       if (!channel) return;
-      if (!this._markingRead) this._markingRead = new Set();
+      if (!this._markingRead) this._markingRead = new Map();
       const flightKey = channel + ":" + (upTo || "");
-      if (this._markingRead.has(flightKey)) return; // already marking this exact spot
-      this._markingRead.add(flightKey);
-      try {
-        await this.api("/api/v1/agents/me/mark_read", {
-          method: "POST",
-          body: JSON.stringify(upTo ? { channel, upTo } : { channel }),
-        });
-        await this.loadUnread();
-      } catch (err) {
-        this.apiError(err, "Couldn't mark as read.");
-      } finally {
-        this._markingRead.delete(flightKey);
-      }
+      // Already marking this exact spot: hand back the in-flight promise so
+      // awaiting callers (open-thread arrival marking) settle only after its
+      // POST + unread refresh, instead of racing ahead of it.
+      const inFlight = this._markingRead.get(flightKey);
+      if (inFlight) return inFlight;
+      const task = (async () => {
+        try {
+          await this.api("/api/v1/agents/me/mark_read", {
+            method: "POST",
+            body: JSON.stringify(upTo ? { channel, upTo } : { channel }),
+          });
+          await this.loadUnread();
+        } catch (err) {
+          this.apiError(err, "Couldn't mark as read.");
+        } finally {
+          this._markingRead.delete(flightKey);
+        }
+      })();
+      this._markingRead.set(flightKey, task);
+      return task;
     },
     markThreadRead(topicId) {
       const ch = this.currentChannel();
@@ -3058,6 +3090,33 @@ function noCarrierApp() {
       // opening a thread is explicit intent to mark it read, so fire anyway.
       if (this.unreadLoaded && !this.topicHasUnread(topic)) return;
       this.markRead(ch.slug, msgs[msgs.length - 1].id);
+    },
+    // Arrival marking for the already-open thread. Driven by the batch
+    // itself — ids not known before this ingest whose threadId /
+    // parentMessageId (or id, for the root) is the open thread — not by the
+    // last unread snapshot: that snapshot may not include the arrival yet,
+    // so topicHasUnread/markThreadRead would wrongly skip the mark, and a
+    // loadUnread fired before the mark could resurrect the badge after it.
+    // Callers await this (markRead refreshes unread itself) and skip their
+    // own loadUnread when it returns true. The upTo target keeps the
+    // channel-scoped semantics markThreadRead uses on open: the open
+    // thread's latest message once the batch is ingested. Returns false
+    // (nothing marked) when no thread is open, the batch is for another
+    // channel, or it carries no new message for the open thread.
+    async markOpenThreadArrivals(batch, channelId, knownIds) {
+      if (!batch || !batch.length || !this.openThreadId) return false;
+      if (channelId && this.channelId !== channelId) return false;
+      const tid = this.openThreadId;
+      const known = knownIds || new Set();
+      const arrivals = batch.filter((m) => m && m.id && !known.has(m.id)
+        && (m.id === tid || m.threadId === tid || m.parentMessageId === tid));
+      if (!arrivals.length) return false;
+      const ch = this.currentChannel();
+      if (!ch) return false;
+      const msgs = this.threadMessages(tid);
+      const upTo = msgs.length ? msgs[msgs.length - 1].id : arrivals[arrivals.length - 1].id;
+      await this.markRead(ch.slug, upTo);
+      return true;
     },
     async markAllRead() {
       try {
