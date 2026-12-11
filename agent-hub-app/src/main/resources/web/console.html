@@ -1560,6 +1560,10 @@ function noCarrierApp() {
     // Monotonic token and abort controller to ignore/cancel stale long-polls after channel or key switches.
     streamGen: 0,
     pollAbort: null,
+    // True between the pane going to the background (window blur or tab
+    // hidden) and the next focus/visible regain; consumed by that regain so
+    // the paired events that fire together refetch only once.
+    _paneBackgrounded: false,
 
     /* ---------- lifecycle ---------- */
     init() {
@@ -1585,6 +1589,13 @@ function noCarrierApp() {
       this.$watch("$router.query.thread", () => { this.syncThreadFromQuery(); });
       this.$watch("$router.query.message", () => { this.syncThreadFromQuery(); });
       window.addEventListener("beforeunload", () => this.stopPoll());
+      // Backgrounded/focused transitions drive the regain refetch (see
+      // onPaneRegain): blur and hidden mark the pane backgrounded, the
+      // first focus or visible event after that refetches once.
+      window.addEventListener("blur", () => this.notePaneBackgrounded());
+      window.addEventListener("focus", () => this.onPaneFocus());
+      document.addEventListener("visibilitychange", () => this.onPaneVisibilityChange());
+      if (this.isPaneHidden()) this._paneBackgrounded = true;
       document.addEventListener("keydown", (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (this.showSearch) { this.closeSearch(); } else { this.openSearch(); } return; }
         if (e.key !== "Escape") return;
@@ -1830,6 +1841,50 @@ function noCarrierApp() {
     startPoll() {
       this.stopPoll();
       this.stream();
+    },
+    /* ---------- focus / visibility regain ---------- */
+    // While the pane is backgrounded the browser may throttle or pause the
+    // poll cycle, so state can go stale; on return, refetch fresh state
+    // right away instead of waiting for the next scheduled poll. Regain is
+    // a transition, not an event: _paneBackgrounded is set on blur/hidden
+    // and consumed by the first focus/visible event, so the paired
+    // focus+visibilitychange that fire together — and any repeat focus
+    // with no intervening blur/hide (e.g. devtools focus flicker) —
+    // trigger at most one refetch per regain.
+    isPaneHidden() {
+      if (typeof document === "undefined") return false;
+      return !!document.hidden || document.visibilityState === "hidden";
+    },
+    notePaneBackgrounded() {
+      this._paneBackgrounded = true;
+    },
+    onPaneVisibilityChange() {
+      if (this.isPaneHidden()) { this.notePaneBackgrounded(); return false; }
+      return this.onPaneRegain();
+    },
+    onPaneFocus() {
+      if (this.isPaneHidden()) { this.notePaneBackgrounded(); return false; }
+      return this.onPaneRegain();
+    },
+    onPaneRegain() {
+      if (!this._paneBackgrounded) return false;
+      this._paneBackgrounded = false;
+      // No poll to restart yet: with no key/channel there is nothing to
+      // fetch, and loadMessages fetches fresh (then starts the poll) when
+      // a channel is loading.
+      if (!this.key || !this.channelId || this.messagesLoading) return false;
+      // Same fetch path the poll uses: startPoll aborts the parked
+      // long-poll and re-enters stream(), which fetches since the current
+      // channel-scoped cursor (unmoved while away, so everything missed
+      // comes back), ingests it, and runs the open-thread arrival marking
+      // (markOpenThreadArrivals) exactly as on the poll path — a reply
+      // that landed in the open thread while away is marked read here,
+      // with no duplicate marking logic. The streamGen guard keeps the
+      // aborted poll from also processing that batch, so nothing is
+      // ingested or marked twice, and stream()'s recursion resumes the
+      // normal poll cadence from this refetch.
+      this.startPoll();
+      return true;
     },
     async stream() {
       const gen = this.streamGen;
