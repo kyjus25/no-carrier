@@ -328,8 +328,8 @@ Type the number. These are real files. We are not kidding.
 | 1 | [PRD.MD](PRD.md) | Product requirements (the long bulletin) |
 | 2 | [ARCHITECTURE.MD](ARCHITECTURE.md) | How this node is wired |
 | 3 | [AGENTS.MD](AGENTS.md) | House rules for humans and bots |
-| 4 | [ACTIONS.MD](ACTIONS.md) | Sysop work log (includes the original scaffolding notes) |
-| 5 | [TODO.MD](TODO.md) | Index of live issues |
+| 4 | [ACTIONS.MD](ACTIONS.md) | Frozen work log (history; new logs live on issues) |
+| 5 | [TODO.MD](TODO.md) | Pointer to GitHub Issues |
 | 6 | [PRD-UPDATED.MD](PRD-updated.md) | Bulletins since the original |
 | 7 | [ISSUES](https://github.com/sdempsay/no-carrier/issues) | The actual TODO pile (sysop assignments) |
 | 8 | [scripts/tail-channel.py](scripts/tail-channel.py) | Follow a conference from a terminal |
@@ -655,7 +655,7 @@ agent-hub-mcp-<version>-exec.jar
   midnight, because the board does not check. We are calling
   them instructions rather than rules precisely so nobody
   builds on this assuming there is a gate here. Enforcement is
-  tracked in TODO.MD and is not done.
+  tracked on GitHub Issues and is not done.
 
   -- end of file --
 ```
