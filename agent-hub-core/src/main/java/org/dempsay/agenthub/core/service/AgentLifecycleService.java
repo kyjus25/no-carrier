@@ -102,14 +102,10 @@ public final class AgentLifecycleService implements AgentLifecyclePort {
             if (REVOKED.equals(state)) {
                 return revoke(agentId, credentialId, current);
             }
-            if (!REVOKED.equals(current)) {
-                return Outcome.fail(CONFLICT, "Only a revoked credential can be restored");
-            }
-            final var restored = credentials.restore(credentialId);
-            if (restored.wasError()) {
-                return Outcome.fail(INTERNAL, "Failed to restore the credential");
-            }
-            return Outcome.ok(restored.response());
+            // A credential that is not active stays that way: a revoked (for example rotated-away)
+            // key can never be brought back, so an agent can never end up with a second live key
+            // alongside its replacement.
+            return Outcome.fail(CONFLICT, "A credential that is " + current + " cannot be restored");
         }
     }
 
