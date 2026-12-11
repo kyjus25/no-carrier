@@ -46,6 +46,7 @@ From the repository root:
 
 ```bash
 JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker package
+JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker site site:stage
 ```
 
 `JAVA_HOME` is not optional. `maven.compiler.release` pins the bytecode level to 21, but Maven also
@@ -54,5 +55,12 @@ Surefire then forks the suite on a newer JDK than the artifact targets, which hi
 behaviour differences: an exchange-attribute guard passed the whole suite on Java 26 while the Java
 21 artifact answered exactly one request and then hung. `CompiledReleaseMatchesTestJvmTest` fails the
 build on that drift, so run the suite on JDK 21.
+
+A Maven Enforcer `requireJavaVersion [21,22)` rule runs at both `validate` and `pre-site`, so a
+normal build and a site build each stop early on a wrong JDK; the site lifecycle never runs tests,
+so `CompiledReleaseMatchesTestJvmTest` alone cannot guard site builds. Site report generation is
+off (`generateReports=false`) because the inherited versions-maven-plugin reports crash
+maven-site-plugin 3.12.1 (`NoSuchMethodError AbstractVersionsReport.getOutputPath`); the site
+still builds and stages, and the report pages return when the parent is fixed.
 
 During scaffolding, project-wide style checks may be skipped only when necessary to isolate compilation or dependency issues; do not treat a skipped check as a passing quality gate.

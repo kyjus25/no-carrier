@@ -526,6 +526,34 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
   the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
   401s, new key works, audit row holds the admin actor and no key).
 
+## Issue #35 — Maven site build on JDK 21 + Enforcer JDK guard (2026-12-10)
+
+- Failure reproduced on JDK 21: `mvn -DskipDocker site site:stage` died in `default-site` with
+  `NoSuchMethodError AbstractVersionsReport.getOutputPath` — the inherited versions-maven-plugin
+  reports (declared in `dempsay-parent` `<reporting>`) are incompatible with maven-site-plugin 3.12.1.
+  The parent's own workaround (`generateReports=false`) is `<inherited>false</inherited>`, so
+  consumers do not get it.
+- Fix in root `pom.xml` (58 lines, new `<build><plugins>`):
+  - `maven-site-plugin` with `<generateReports>false</generateReports>` — disables report generation
+    while doc pages and staging still work; mirrors the dempsay-felix-parent decision.
+  - Two `maven-enforcer-plugin` executions of `requireJavaVersion [21,22)`: `enforce-java-version`
+    at `validate` and `enforce-java-version-pre-site` at `pre-site`. Two executions because the
+    `enforce` goal has no `phases` parameter (confirmed from enforcer 3.1.0 plugin.xml); each has
+    its own `<configuration>` to avoid config-merge ambiguity with the parent's `enforce-maven`
+    execution. The site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone
+    cannot guard site builds.
+- Verified on JDK 21: `mvn -DskipDocker site site:stage` BUILD SUCCESS, all 7 reactor projects
+  (previously root FAILURE, all modules SKIPPED); staged output under `target/staging`.
+- Guard check on the default JDK (26.0.1, Homebrew first on PATH): `mvn -B -DskipDocker validate`
+  and `mvn -B -DskipDocker site` both fail fast with
+  "Detected JDK Version: 26.0.1 is not in the allowed range [21,22)" at the respective execution.
+- `mvn -B verify` on JDK 21: BUILD SUCCESS, 353 tests, 0 failures, ~1 min; both new Enforcer
+  executions ran at `validate` during the normal build (14 executions each alongside `enforce-maven`).
+- `mvn tidy:pom` is clean; diff contains only the intended addition.
+- Docs updated: RELEASE.md §1b adds the site build command and the generateReports/Enforcer note;
+  AGENTS.md "Validation command" adds the site command, the Enforcer guard note, and the JDK 21
+  rationale. TODO.md row added for #35.
+- Commit pending with `Fixes #35` on `nc/35-maven-site-build-and-jdk-guard`; no push, no PR.
 ## 2026-12-10 — #39 credential-rotation console UI (`feature/issue-39-credential-rotation-ui`, off master 6940c58)
 
 - API token tab: **Rotate key** (self-service `POST /api/v1/agents/me/credentials/rotate`) behind the
