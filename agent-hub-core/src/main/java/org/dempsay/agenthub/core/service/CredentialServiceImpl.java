@@ -117,30 +117,6 @@ public class CredentialServiceImpl implements CredentialServicePort {
     }
 
     @Override
-    public ExceptionalResponse<AetherPersisted<AgentCredentialDto>> restore(final UUID credentialId) {
-        final var existing = store.read(e -> { }, AetherPrincipal.system(), credentialId.toString());
-        if (existing.wasError()) {
-            return ExceptionalResponse.failure();
-        }
-        final var current = existing.response().resource();
-        final var restored = new AgentCredentialDto(
-                current.agentId(),
-                current.keyHash(),
-                current.label(),
-                current.lastUsedAt(),
-                current.expiresAt(),
-                null,
-                "active");
-        final var response = store.update(e -> { }, AetherPrincipal.system(), credentialId.toString(),
-                restored, existing.response().metadata().version(), UpdateOptions.defaults());
-        if (response.wasNoError()) {
-            return ExceptionalResponse.success(response.response());
-        } else {
-            return ExceptionalResponse.failure();
-        }
-    }
-
-    @Override
     public ExceptionalResponse<AetherPersisted<AgentCredentialDto>> get(final UUID credentialId) {
         final var response = store.read(e -> { }, AetherPrincipal.system(), credentialId.toString());
         if (response.wasNoError()) {

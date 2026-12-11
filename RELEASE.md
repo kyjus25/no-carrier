@@ -95,6 +95,21 @@ image copies:
 
 The `Dockerfile` matches them with `*-exec.jar`, so a version bump does not require editing it.
 
+The site build must pass too (Refs #35). It generates the documentation site and stages it
+under `target/staging`:
+
+```bash
+JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker site site:stage
+```
+
+Site report generation is off (`generateReports=false`, mirroring `dempsay-felix-parent`)
+because the inherited versions-maven-plugin reports crash maven-site-plugin 3.12.1
+(`NoSuchMethodError AbstractVersionsReport.getOutputPath`); the site still builds and stages,
+and the report pages return when the parent is fixed. A Maven Enforcer `requireJavaVersion
+[21,22)` rule runs at both `validate` and `pre-site`, so both commands stop early on a wrong
+JDK: the site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone cannot
+guard site builds.
+
 ### 1c. Read the version
 
 The image tag uses the same version as the Maven artifacts, set by `<version>` in the root

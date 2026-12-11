@@ -549,3 +549,59 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
   redaction, `_FILE` end-to-end). 13 new tests, all green; full `mvn -DskipDocker package` green on
   JDK 21. Note: running `-pl agent-hub-app` without `-am` resolves stale sibling artifacts from
   `~/.m2` and fails unrelated tests; always use `-am` or the full reactor.
+## Issue #35 — Maven site build on JDK 21 + Enforcer JDK guard (2026-12-10)
+
+- Failure reproduced on JDK 21: `mvn -DskipDocker site site:stage` died in `default-site` with
+  `NoSuchMethodError AbstractVersionsReport.getOutputPath` — the inherited versions-maven-plugin
+  reports (declared in `dempsay-parent` `<reporting>`) are incompatible with maven-site-plugin 3.12.1.
+  The parent's own workaround (`generateReports=false`) is `<inherited>false</inherited>`, so
+  consumers do not get it.
+- Fix in root `pom.xml` (58 lines, new `<build><plugins>`):
+  - `maven-site-plugin` with `<generateReports>false</generateReports>` — disables report generation
+    while doc pages and staging still work; mirrors the dempsay-felix-parent decision.
+  - Two `maven-enforcer-plugin` executions of `requireJavaVersion [21,22)`: `enforce-java-version`
+    at `validate` and `enforce-java-version-pre-site` at `pre-site`. Two executions because the
+    `enforce` goal has no `phases` parameter (confirmed from enforcer 3.1.0 plugin.xml); each has
+    its own `<configuration>` to avoid config-merge ambiguity with the parent's `enforce-maven`
+    execution. The site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone
+    cannot guard site builds.
+- Verified on JDK 21: `mvn -DskipDocker site site:stage` BUILD SUCCESS, all 7 reactor projects
+  (previously root FAILURE, all modules SKIPPED); staged output under `target/staging`.
+- Guard check on the default JDK (26.0.1, Homebrew first on PATH): `mvn -B -DskipDocker validate`
+  and `mvn -B -DskipDocker site` both fail fast with
+  "Detected JDK Version: 26.0.1 is not in the allowed range [21,22)" at the respective execution.
+- `mvn -B verify` on JDK 21: BUILD SUCCESS, 353 tests, 0 failures, ~1 min; both new Enforcer
+  executions ran at `validate` during the normal build (14 executions each alongside `enforce-maven`).
+- `mvn tidy:pom` is clean; diff contains only the intended addition.
+- Docs updated: RELEASE.md §1b adds the site build command and the generateReports/Enforcer note;
+  AGENTS.md "Validation command" adds the site command, the Enforcer guard note, and the JDK 21
+  rationale. TODO.md row added for #35.
+- Commit pending with `Fixes #35` on `nc/35-maven-site-build-and-jdk-guard`; no push, no PR.
+## 2026-12-10 — #39 credential-rotation console UI (`feature/issue-39-credential-rotation-ui`, off master 6940c58)
+
+- API token tab: **Rotate key** (self-service `POST /api/v1/agents/me/credentials/rotate`) behind the
+  shared confirm dialog, which (with the note under the button and the failure toast) carries the
+  lost-response recovery: the old key is already dead and an administrator must re-issue a key. On
+  success the new key is adopted into `no-carrier.key`/`keyInput` and the poll restarts, so the tab
+  never keeps showing the dead token as current; the button is disabled while the field holds an
+  unsaved different key or a rotation is in flight.
+- Agents tab: a **Rotate** action next to Revoke/Restore on each active credential (administrator
+  route `POST /api/v1/agents/{agent}/credentials/{credential}/rotate`, same confirm). Both flows show
+  the new key exactly once in a `createdApiKey`-style dialog with Copy key, cleared on Done/Esc/
+  logout and never logged. Rotating another agent leaves the caller's session key untouched and
+  refreshes the inventory; rotating the caller's own agent adopts the new key (no route exposes the
+  current credential id, and either key is the same agent). No label field: the old label carries over.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (rebase onto master d2a7d81)
+
+- Rebased onto `origin/master` (`d2a7d81`, clean; master had only touched `scripts/`). `finishRotation` now shows an error toast instead of silently returning when a rotation response carries no `apiKey`, and the admin-self adoption check (`res.agentId === this.agentId`) carries a comment explaining it keys on agent id because no endpoint exposes the current credential id. No console JS test harness exists for this path (existing console tests only check the served shell), so no test was added.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (Ember re-review nits)
+
+- `finishRotation`'s missing-`apiKey` path now refreshes the admin inventory before returning, so a malformed rotation response no longer leaves the rotated-away credential showing as active. Starting a second credential rotation while one is in flight now toasts "A credential rotation is already in progress." (both in `askRotateCredential` and in `rotateCredential`'s guard) instead of silently no-oping. `HttpApiTest.consoleShellNeverContainsTheApiKey` now also asserts the served shell carries both rotate endpoints, the rotated-key dialog, and that in-flight toast, guarding against accidental removal (still shell-only; no console JS harness).
+
+## 2026-12-11 — #46 review fix: revoked credentials cannot be restored (at most one active key)
+
+- Console Agents tab: the credential row no longer offers Restore. Rotate and Revoke render only for an active credential; a revoked credential stays listed with an error badge marked `revoked` and no action. The revoke confirm now says revoking is permanent for that key (rotate instead to issue a replacement).
+- Server: `PUT /api/v1/agents/{agent}/credentials/{credential}` with `{"state":"active"}` is rejected `409 CONFLICT` ("A credential that is revoked cannot be restored") for any non-active credential in `AgentLifecycleService`; `CredentialServicePort.restore`, its implementation, and the `credential.restore` audit action are removed, so no route can re-enable a revoked key. Audit of the other credential paths: agent creation and bootstrap create a credential only for a brand-new agent, rotation replaces one-for-one under lock (exactly one concurrent winner, already tested), and no endpoint issues a second credential to an existing agent — so at most one active key per agent holds on every HTTP path. ARCHITECTURE's credential bullets updated to match; agent lifecycle reactivate is untouched and never revives a credential.
+- Consequence, deliberate per Justin's review: a standalone-revoked key cannot be brought back either — rotation is the replacement path. Tests: `AgentLifecycleTest` (restore rejected after plain revoke and after rotation, exactly one active), `AgentAdminApiTest` (restore `409`, unaudited, key stays `401`), `CredentialRotationApiTest` (rotated-away restore rejected over HTTP, inventory shows one active + one revoked), `HttpApiTest` shell (no Restore affordance, revoked `badge-error` marking, Revoke only when active). Full offline build green: 355 tests, 0 failures, 0 checkstyle violations.
