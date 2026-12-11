@@ -35,8 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Suspend, revoke, and restore of agents and credentials, the last-administrator guard, the inventory, and the
- * server-recorded last seen time.
+ * Suspend, revoke, and restore of agents, credential revocation (a revoked credential cannot be restored),
+ * the last-administrator guard, the inventory, and the server-recorded last seen time.
  *
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  */
@@ -129,7 +129,7 @@ class AgentLifecycleTest {
     }
 
     @Test
-    void aCredentialIsRevokedAndRestoredWithoutTouchingTheAgent() {
+    void aCredentialIsRevokedWithoutTouchingTheAgentAndCannotBeRestored() {
         final var alice = newAgent("alice", "alice-key");
         final var aliceId = UUID.fromString(alice);
         final var credentialId = UUID.fromString(credentialIds(alice).get(0));
@@ -142,9 +142,26 @@ class AgentLifecycleTest {
         assertEquals("active", agents.get(aliceId).response().resource().lifecycleState());
 
         final var restored = lifecycle.setCredentialState(aliceId, credentialId, "active");
-        assertEquals("active", restored.value().resource().state());
-        assertNull(restored.value().resource().revokedAt());
-        assertTrue(auth.authenticate("alice-key").wasNoError(), "the same key works again");
+        assertEquals("CONFLICT", restored.code());
+        assertTrue(restored.message().contains("cannot be restored"), restored.message());
+        assertTrue(auth.authenticate("alice-key").wasError(), "a revoked key never comes back");
+        assertEquals(List.of("revoked"), credentialStates(alice));
+    }
+
+    @Test
+    void aRotatedAwayCredentialCannotBeRestoredAndExactlyOneKeyStaysActive() {
+        final var alice = newAgent("alice", "alice-key");
+        final var aliceId = UUID.fromString(alice);
+        final var oldCredential = UUID.fromString(credentialIds(alice).get(0));
+        assertTrue(lifecycle.rotateCredential(aliceId, oldCredential, null, "alice-new-key").succeeded());
+
+        final var restored = lifecycle.setCredentialState(aliceId, oldCredential, "active");
+        assertEquals("CONFLICT", restored.code());
+        assertTrue(restored.message().contains("cannot be restored"), restored.message());
+        assertTrue(auth.authenticate("alice-key").wasError(), "the rotated-away key stays dead");
+        assertTrue(auth.authenticate("alice-new-key").wasNoError(), "the replacement stays the only live key");
+        assertEquals(1, credentialStates(alice).stream().filter("active"::equals).count(),
+                "exactly one active credential");
     }
 
     @Test
@@ -172,9 +189,11 @@ class AgentLifecycleTest {
         assertEquals("NOT_FOUND", lifecycle.setCredentialState(UUID.fromString(bob), aliceCredential, "revoked")
                 .code(), "a credential is addressed through its own agent");
         assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "active").code(),
-                "only a revoked credential can be restored");
+                "already active");
         assertTrue(lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").succeeded());
         assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "revoked").code());
+        assertEquals("CONFLICT", lifecycle.setCredentialState(aliceId, aliceCredential, "active").code(),
+                "a revoked credential cannot be restored");
     }
 
     @Test
@@ -188,9 +207,10 @@ class AgentLifecycleTest {
         assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, second, "revoked").code());
         assertTrue(auth.authenticate("admin-key-2").wasNoError());
 
-        assertTrue(lifecycle.setCredentialState(adminId, first, "active").succeeded());
-        assertTrue(lifecycle.setCredentialState(adminId, second, "revoked").succeeded());
-        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, first, "revoked").code());
+        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, first, "active").code(),
+                "a revoked credential cannot be restored, so the first key stays revoked");
+        assertEquals("CONFLICT", lifecycle.setCredentialState(adminId, second, "revoked").code(),
+                "the remaining credential is still the last active administrator credential");
     }
 
     @Test
