@@ -1,12 +1,10 @@
 # Actions log
 
-Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay/no-carrier/issues). Thin index: `TODO.md`.
+Work log for no-carrier. Task board: [GitHub Issues](https://github.com/sdempsay/no-carrier/issues).
 
 This is not a substitute for Git history or the PRD and architecture documents. It also holds the original scaffolding log, which used to live in `ACTIVITY.md` and was merged here.
 
-## How to update
-
-Append new entries under the current date. Keep entries factual and concise: describe what changed, what was verified, and any blocker or follow-up discovered.
+**Frozen as of 2026-12-11.** New work logs go in comments on the GitHub issue for that work. This file is kept as history only.
 
 ## 2026-09-29 — PBKDF2 credential hashing (Fixes #3)
 
