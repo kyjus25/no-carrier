@@ -13,8 +13,13 @@ import java.util.concurrent.CountDownLatch;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -33,6 +38,21 @@ import org.junit.jupiter.api.Test;
  */
 class HttpApiTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+    // Content-hashed console bundle names (#71): esbuild [hash] for JS, truncated
+    // SHA-256 hex for CSS. Mirrors the strict patterns in ApiRoutes.
+    private static final Pattern HASHED_JS_NAME = Pattern.compile("console-[A-Z2-7]{8}\\.js");
+    private static final Pattern HASHED_CSS_NAME = Pattern.compile("console-[0-9a-f]{16}\\.css");
+
+    private static String hashedAssetName(final String html, final Pattern pattern, final String what) {
+        final var matcher = pattern.matcher(html);
+        assertTrue(matcher.find(), "served HTML should reference a hashed " + what + " asset");
+        return matcher.group();
+    }
+
+    private static String cacheControl(final HttpResponse<String> response) {
+        return response.headers().firstValue("Cache-Control").orElse("");
+    }
 
     private HubRuntime runtime;
     private HttpClient client;
@@ -404,13 +424,21 @@ class HttpApiTest {
         final var root = get("/", null, null);
         assertEquals(200, root.statusCode());
         assertTrue(root.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
-        assertTrue(root.body().contains("no-carrier"), "console should render its own shell");
-        assertTrue(root.body().contains("/api/v1/events"), "console should use the SSE events endpoint");
-        assertTrue(root.body().contains("ssejs-2.8.0.min.js"), "console should load the vendored sse.js");
-        assertFalse(root.body().contains("wait=25"), "console must not long-poll");
-        assertFalse(root.body().contains("events?key="), "console must not pass its key in the events URL");
-        assertTrue(root.body().contains("/api/v1/agents/me"), "console should identify the pasted key");
-        assertTrue(root.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+        final var consoleText = root.body() + consoleJavaScript();
+        assertTrue(consoleText.contains("no-carrier"), "console should render its own shell");
+        assertTrue(consoleText.contains("/api/v1/events"), "console should use the SSE events endpoint");
+        assertTrue(consoleText.contains("ssejs-2.8.0.min.js"), "console should load the vendored sse.js");
+        final var jsName = hashedAssetName(root.body(), HASHED_JS_NAME, "JS");
+        assertTrue(root.body().contains("/assets/" + jsName),
+                "console should load the bundled console script by its hashed name");
+        assertFalse(root.body().contains("/assets/console.js"), "console must not reference the unhashed script URL");
+        assertFalse(root.body().contains("__CONSOLE_JS_ASSET__"), "the JS asset placeholder must be stamped at build time");
+        assertFalse(consoleText.contains("wait=25"), "console must not long-poll");
+        assertFalse(consoleText.contains("events?key="), "console must not pass its key in the events URL");
+        assertTrue(consoleText.contains("/api/v1/agents/me"), "console should identify the pasted key");
+        assertTrue(cacheControl(root).contains("no-store"), "the HTML shell must never be cached");
+        assertFalse(cacheControl(root).contains("immutable"), "the HTML shell must not be immutable-cached");
+        assertFalse(cacheControl(root).contains("max-age=31536000"), "the HTML shell must not get a year-long cache");
 
         final var named = get("/index.html", null, null);
         assertEquals(200, named.statusCode());
@@ -434,7 +462,10 @@ class HttpApiTest {
 
     @Test
     void consoleShellNeverContainsTheApiKey() throws Exception {
-        final var shell = get("/", null, null).body();
+        // The JS checks below ran over the single-file shell before the #71 split; the logic now
+        // lives in the ES modules under src/main/web/js, so the shell text they assert over is the
+        // served HTML plus those sources concatenated (see consoleJavaScript).
+        final var shell = get("/", null, null).body() + consoleJavaScript();
         assertFalse(shell.contains(adminKey), "the console shell must not embed a credential");
         assertFalse(shell.contains("__AGENT_HUB_VERSION__"), "the POM version token must be substituted at serve time");
         assertTrue(shell.matches("(?s).*Settings</h3>\\s*<span[^>]*>[0-9]+\\.[0-9]+\\.[0-9]+[^<]*</span>.*"),
@@ -459,7 +490,10 @@ class HttpApiTest {
 
     @Test
     void consoleDoesNotRefetchOverRestWhileSseDelivers() throws Exception {
-        final var shell = get("/", null, null).body();
+        // The JS checks below ran over the single-file shell before the #71 split; the logic now
+        // lives in the ES modules under src/main/web/js, so the shell text they assert over is the
+        // served HTML plus those sources concatenated (see consoleJavaScript).
+        final var shell = get("/", null, null).body() + consoleJavaScript();
 
         // While the stream delivers, handlers apply events locally: no REST reads.
         final var onMessage = consoleFunction(shell, "    async onSseMessage(data) {", "\n    onSseAgent(data) {");
@@ -858,6 +892,44 @@ class HttpApiTest {
                 "the console should patch the admin inventory from agent events");
     }
 
+    /**
+     * The console's JavaScript sources under {@code src/main/web/js}, concatenated in entry
+     * import order (the pre-split file order, #71). The static console checks assert over this
+     * text plus the served shell, as they asserted over the single-file shell before the split;
+     * the minified served bundle is covered by {@code consoleAssetsAreServedLocally}.
+     */
+    private static String consoleJavaScript() throws IOException {
+        Path webJs = null;
+        for (final var root : List.of(Path.of("src/main/web/js"), Path.of("agent-hub-app/src/main/web/js"))) {
+            if (Files.isDirectory(root)) {
+                webJs = root;
+                break;
+            }
+        }
+        assertNotNull(webJs, "console web sources should exist under src/main/web/js");
+        final var modules = List.of(
+                "state.js",
+                "components/lifecycle.js",
+                "api.js",
+                "components/routing.js",
+                "components/channels.js",
+                "sse.js",
+                "components/threads.js",
+                "components/settings.js",
+                "components/localState.js",
+                "components/search.js",
+                "components/directory.js",
+                "components/unread.js",
+                "components/composer.js",
+                "components/markdown.js",
+                "components/display.js");
+        final var text = new StringBuilder();
+        for (final var sourceFile : modules) {
+            text.append(Files.readString(webJs.resolve(sourceFile), StandardCharsets.UTF_8)).append('\n');
+        }
+        return text.toString();
+    }
+
     private static String consoleFunction(final String shell, final String startMarker, final String endMarker) {
         final int start = shell.indexOf(startMarker);
         assertTrue(start >= 0, "console function should exist: " + startMarker);
@@ -886,7 +958,8 @@ class HttpApiTest {
         final var spa = get("/channels/general", null, null);
         assertEquals(200, spa.statusCode());
         assertTrue(spa.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
-        assertTrue(spa.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+        assertTrue(cacheControl(spa).contains("no-store"));
+        assertFalse(cacheControl(spa).contains("immutable"), "the SPA shell must not be immutable-cached");
         assertTrue(spa.body().contains("no-carrier"), "channel URL should serve the console shell");
         assertFalse(spa.body().contains(adminKey), "channel URL shell must not embed a credential");
 
@@ -907,15 +980,42 @@ class HttpApiTest {
 
     @Test
     void consoleAssetsAreServedLocally() throws Exception {
-        final var shell = get("/", null, null).body();
+        // The JS checks below ran over the single-file shell before the #71 split; the logic now
+        // lives in the ES modules under src/main/web/js, so the shell text they assert over is the
+        // served HTML plus those sources concatenated (see consoleJavaScript).
+        final var servedHtml = get("/", null, null).body();
+        final var shell = servedHtml + consoleJavaScript();
+        final var jsName = hashedAssetName(servedHtml, HASHED_JS_NAME, "JS");
+        final var cssName = hashedAssetName(servedHtml, HASHED_CSS_NAME, "CSS");
         final var assets = new String[][] {
-            { "/assets/daisyui-5.8.3.css", "text/css" },
-            { "/assets/tailwindcss-browser-4.3.5.js", "application/javascript" },
             { "/assets/alpinejs-router-1.3.5.min.js", "application/javascript" },
             { "/assets/alpinejs-3.15.0.min.js", "application/javascript" },
+            { "/assets/" + jsName, "application/javascript" },
+            { "/assets/" + cssName, "text/css" },
         };
         assertFalse(shell.contains("cdn.jsdelivr.net"), "console must not depend on jsDelivr at runtime");
         assertFalse(shell.contains("unpkg.com"), "console must not depend on unpkg at runtime");
+        // Tailwind/daisyUI are compiled into console.css at build time (#71): the shell must not
+        // load the old runtime Tailwind browser build or the vendored daisyUI stylesheet.
+        assertFalse(shell.contains("tailwindcss-browser"), "console must not load the Tailwind browser build");
+        assertFalse(shell.contains("daisyui-"), "console must not load a vendored daisyUI stylesheet");
+
+        // The compiled stylesheet carries the daisyUI components and Tailwind utilities the
+        // console uses, plus the custom console.css themes/rules it @imports last.
+        final var compiledCss = get("/assets/" + cssName, null, null);
+        assertEquals(200, compiledCss.statusCode());
+        for (final var needle : List.of(".btn{", ".btn-primary", ".badge{", ".modal-box", ".modal-open",
+                ".drawer{", ".navbar{", ".tooltip", ".skeleton{", ".avatar", ".loading-spinner", ".checkbox",
+                ".select", ".textarea", ".input{", ".lg\\:hidden", ".mention-chip",
+                "data-theme=no-carrier-light")) {
+            assertTrue(compiledCss.body().contains(needle), "compiled console.css should contain " + needle);
+        }
+
+        // The vendored payloads are gone from the /assets allowlist, not just unreferenced.
+        for (final var gone : new String[] { "/assets/tailwindcss-browser-4.3.5.js",
+                "/assets/daisyui-5.8.3.css" }) {
+            assertEquals(404, get(gone, null, null).statusCode(), gone + " must no longer be served");
+        }
 
         for (final var asset : assets) {
             final var path = asset[0];
@@ -928,6 +1028,55 @@ class HttpApiTest {
             assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith(expectedType), path);
             assertTrue(response.headers().firstValue("Cache-Control").orElse("").contains("immutable"), path);
             assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null), path);
+        }
+
+        // Only the hashed console bundles get the year-long immutable cache header;
+        // the shell above stays no-store.
+        for (final var hashed : new String[] { "/assets/" + jsName, "/assets/" + cssName }) {
+            assertEquals("public, max-age=31536000, immutable", cacheControl(get(hashed, null, null)), hashed);
+        }
+        assertFalse(servedHtml.contains("/assets/console.js"), "served HTML must not reference the unhashed JS URL");
+        assertFalse(servedHtml.contains("/assets/console.css"), "served HTML must not reference the unhashed CSS URL");
+        assertFalse(servedHtml.contains("__CONSOLE_JS_ASSET__"), "the JS placeholder must be stamped at build time");
+        assertFalse(servedHtml.contains("__CONSOLE_CSS_ASSET__"), "the CSS placeholder must be stamped at build time");
+
+        // The old unhashed URLs are gone (404, no redirect): a stale page can never be
+        // silently rescued into serving cached unhashed bytes as if they were current.
+        for (final var old : new String[] { "/assets/console.js", "/assets/console.css" }) {
+            final var response = get(old, null, null);
+            assertEquals(404, response.statusCode(), old + " must no longer be served");
+            assertEquals("NOT_FOUND", json(response).get("code").getAsString(), old);
+        }
+
+        // Near-miss hashed names are not served: wrong length or charset, extension
+        // mismatches, and a well-formed name that is not the packaged bundle.
+        final var jsHash = jsName.substring("console-".length(), jsName.length() - ".js".length());
+        final var cssHash = cssName.substring("console-".length(), cssName.length() - ".css".length());
+        final var wrongJsHash = (jsHash.charAt(0) == 'A' ? 'B' : 'A') + jsHash.substring(1);
+        final var nearMisses = new String[] {
+            "/assets/console-" + jsHash.substring(1) + ".js",
+            "/assets/console-" + jsHash + "A.js",
+            "/assets/console-abcdefgh.js",
+            "/assets/console-" + wrongJsHash + ".js",
+            "/assets/console-" + jsHash + ".css",
+            "/assets/console-" + cssHash.substring(1) + ".css",
+            "/assets/console-ABCDEF0123456789.css",
+            "/assets/console-" + cssHash + ".js",
+        };
+        for (final var path : nearMisses) {
+            assertEquals(404, get(path, null, null).statusCode(), path + " must not be served");
+        }
+
+        // Traversal attempts stay rejected, raw or percent-encoded.
+        for (final var path : new String[] {
+                "/assets/../web/console.html",
+                "/assets/%2e%2e%2fweb%2fconsole.html",
+                "/assets/..%2fconsole.js",
+                "/assets/%2e%2e/console.js",
+                "/assets/console-" + jsHash + ".js%2f..%2fversion.properties",
+                "/assets/..%5cweb%5cconsole.html",
+        }) {
+            assertEquals(404, get(path, null, null).statusCode(), path + " must be rejected");
         }
 
         final var missing = get("/assets/nonexistent.js", null, null);

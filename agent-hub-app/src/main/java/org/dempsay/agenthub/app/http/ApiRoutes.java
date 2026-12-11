@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.dempsay.agenthub.api.model.AgentCredentialDto;
@@ -81,15 +82,21 @@ public final class ApiRoutes {
     private static final String FAVICON_RESOURCE = "/web/favicon.svg";
 
     private static final Map<String, StaticAsset> CONSOLE_ASSETS = Map.of(
-            "daisyui-5.8.3.css", new StaticAsset("/web/vendor/daisyui-5.8.3.css", "text/css; charset=utf-8"),
-            "tailwindcss-browser-4.3.5.js", new StaticAsset("/web/vendor/tailwindcss-browser-4.3.5.js",
-                    "application/javascript; charset=utf-8"),
             "alpinejs-router-1.3.5.min.js", new StaticAsset("/web/vendor/alpinejs-router-1.3.5.min.js",
                     "application/javascript; charset=utf-8"),
             "alpinejs-3.15.0.min.js", new StaticAsset("/web/vendor/alpinejs-3.15.0.min.js",
                     "application/javascript; charset=utf-8"),
             "ssejs-2.8.0.min.js", new StaticAsset("/web/vendor/ssejs-2.8.0.min.js",
                     "application/javascript; charset=utf-8"));
+
+    // Content-hashed console bundles (#71): esbuild's [hash] is 8 chars from the base32
+    // alphabet [A-Z2-7]; the compiled CSS is renamed to the first 16 lowercase hex chars
+    // of its SHA-256. Both names are pure functions of file content, stamped into the
+    // served HTML at build time, so they (and only they, besides the version-named
+    // vendored files above) may be cached immutably. The patterns are full matches:
+    // no slash, dot or traversal segment can pass, and anything else is a 404.
+    private static final Pattern HASHED_JS_ASSET = Pattern.compile("console-[A-Z2-7]{8}\\.js");
+    private static final Pattern HASHED_CSS_ASSET = Pattern.compile("console-[0-9a-f]{16}\\.css");
 
     private final HttpAdapter http;
     private final HubServiceGraph services;
@@ -245,6 +252,11 @@ public final class ApiRoutes {
             final var bytes = html.getBytes(StandardCharsets.UTF_8);
             final var headers = context.exchange().getResponseHeaders();
             headers.set("Content-Type", "text/html; charset=utf-8");
+            // Deliberately no-store (stronger than no-cache/must-revalidate): the shell
+            // references the current content-hashed JS/CSS names stamped in at build
+            // time, so a browser must always fetch fresh HTML after an upgrade instead
+            // of a cached shell pointing at stale assets. Only the hashed assets
+            // themselves are immutable-cached.
             headers.set("Cache-Control", "no-store");
             // The console holds a credential in browser storage; keep it out of shared caches.
             headers.set("Referrer-Policy", "no-referrer");
@@ -258,10 +270,21 @@ public final class ApiRoutes {
     /**
      * Serves vendored console CSS and JS assets from the classpath so the console
      * works offline without loading third-party scripts alongside browser-stored keys.
+     * The allowlist is the version-named vendored files plus the two content-hashed
+     * console bundles, matched by the strict patterns above; the old unhashed
+     * {@code console.js}/{@code console.css} names are gone (404, no redirect: the
+     * shell is no-store, so no fresh page ever references them, and serving a cached
+     * redirect to a moving target would only reintroduce staleness).
      */
     private void handleAsset(final HttpAdapter.RequestContext context) throws IOException {
         final var name = context.pathVariables().get("file");
-        final var asset = name == null ? null : CONSOLE_ASSETS.get(name);
+        var asset = name == null ? null : CONSOLE_ASSETS.get(name);
+        if (asset == null && name != null && HASHED_JS_ASSET.matcher(name).matches()) {
+            asset = new StaticAsset("/web/" + name, "application/javascript; charset=utf-8");
+        }
+        if (asset == null && name != null && HASHED_CSS_ASSET.matcher(name).matches()) {
+            asset = new StaticAsset("/web/" + name, "text/css; charset=utf-8");
+        }
         if (asset == null) {
             notFound(context, "Asset not found");
             return;
