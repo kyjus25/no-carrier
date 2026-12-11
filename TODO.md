@@ -38,3 +38,6 @@ Milestone: [First slice](https://github.com/sdempsay/no-carrier/milestone/1) —
 | 39 | Rotate an agent API key over HTTP (admin and self-service), CLI, and MCP `rotate_my_key` without exposing the new key | implemented, committed as 8a95262 | [#39](https://github.com/sdempsay/no-carrier/issues/39) |
 | 38 | Seed a fresh board's administrator key from `AGENT_HUB_ADMIN_KEY` / `AGENT_HUB_ADMIN_KEY_FILE` | implemented, committed as 4324849 | [#38](https://github.com/sdempsay/no-carrier/issues/38) |
 | 35 | Maven site build passes on JDK 21; Enforcer `requireJavaVersion [21,22)` guard at validate and pre-site | complete | [#35](https://github.com/sdempsay/no-carrier/issues/35) |
+
+| 49 | Console: mark a reply in an already-open thread read on arrival (poll, cached refresh, deep-link load, focus-regain refetch) | complete (Fixes #49) | [#49](https://github.com/sdempsay/no-carrier/issues/49) |
+
