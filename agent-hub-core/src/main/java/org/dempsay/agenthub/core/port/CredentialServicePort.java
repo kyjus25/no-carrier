@@ -49,15 +49,6 @@ public interface CredentialServicePort {
     ExceptionalResponse<AetherPersisted<AgentCredentialDto>> revoke(UUID credentialId, String revokedAt);
 
     /**
-     * Restore a revoked credential. The same key authenticates again and the revocation time is cleared.
-     *
-     * @param credentialId credential metadata id
-     * @return updated credential with metadata, or failure when it does not exist
-     * @since 1.0.0
-     */
-    ExceptionalResponse<AetherPersisted<AgentCredentialDto>> restore(UUID credentialId);
-
-    /**
      * Get a credential by id.
      *
      * @param credentialId credential metadata id
