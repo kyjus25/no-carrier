@@ -28,9 +28,14 @@ public final class AgentHubApp {
         }
 
         try (final var runtime = HubRuntime.start(config)) {
-            if (runtime.bootstrapAdminKey() != null) {
+            final var bootstrapKey = runtime.bootstrapAdminKey();
+            if (bootstrapKey != null && config.adminKeySeed() != null) {
+                // The operator supplied the key; echoing it back would put it into
+                // anything that captures stdout, such as the Docker log stream.
+                System.out.println("Administrator key seeded from the environment; not printing it again.");
+            } else if (bootstrapKey != null) {
                 System.out.println("=== First-start administrator key (shown once) ===");
-                System.out.println(runtime.bootstrapAdminKey());
+                System.out.println(bootstrapKey);
                 System.out.println("=====================================================");
             }
 
