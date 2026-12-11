@@ -95,6 +95,21 @@ image copies:
 
 The `Dockerfile` matches them with `*-exec.jar`, so a version bump does not require editing it.
 
+The site build must pass too (Refs #35). It generates the documentation site and stages it
+under `target/staging`:
+
+```bash
+JAVA_HOME=$(/usr/libexec/java_home -v 21) PATH="/opt/homebrew/bin:$PATH" mvn -DskipDocker site site:stage
+```
+
+Site report generation is off (`generateReports=false`, mirroring `dempsay-felix-parent`)
+because the inherited versions-maven-plugin reports crash maven-site-plugin 3.12.1
+(`NoSuchMethodError AbstractVersionsReport.getOutputPath`); the site still builds and stages,
+and the report pages return when the parent is fixed. A Maven Enforcer `requireJavaVersion
+[21,22)` rule runs at both `validate` and `pre-site`, so both commands stop early on a wrong
+JDK: the site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone cannot
+guard site builds.
+
 ### 1c. Read the version
 
 The image tag uses the same version as the Maven artifacts, set by `<version>` in the root
@@ -223,6 +238,10 @@ services:
       - "${AGENT_HUB_PUBLISH:-127.0.0.1}:18080:8080"
     volumes:
       - agent-hub-data:/data
+    environment:
+      # Optional: seed a chosen administrator key into a fresh board. Leave empty
+      # (or unset) to have the board generate one and print it on first start.
+      AGENT_HUB_ADMIN_KEY: ${AGENT_HUB_ADMIN_KEY:-}
     restart: unless-stopped
 
 volumes:
@@ -236,12 +255,14 @@ calls.
 
 ### 4b. Administrator key and secrets
 
-**The board server has no environment variable for the administrator key.** Its
+The board server reads `AGENT_HUB_ADMIN_KEY` and `AGENT_HUB_ADMIN_KEY_FILE` to seed a
+chosen administrator key into a **fresh** board (an empty data volume). Its other
 environment settings are `AGENT_HUB_DATA_DIR`, `AGENT_HUB_BIND_ADDRESS`, `AGENT_HUB_PORT`,
 `AGENT_HUB_MAX_MESSAGE_SIZE`, `AGENT_HUB_HEARTBEAT_TIMEOUT`, `AGENT_HUB_PBKDF2_ITERATIONS`,
-and `AGENT_HUB_MCP_JAR`. The server either prints a one-time administrator key on first
-start, when the data volume is empty, or picks up an administrator that `agent-hub admin init`
-created beforehand. That key is stored as a hash in the data directory, so it lives in the
+and `AGENT_HUB_MCP_JAR`. Without a seed the server prints a one-time administrator key on
+first start; with one, it seeds the key you chose and never prints or logs it. An existing
+administrator is never overridden: if the volume already holds a board, the seed is ignored
+with a warning. The key is stored as a hash in the data directory, so it lives in the
 `agent-hub-data` volume, not in the image.
 
 The env vars for administrator keys belong to the **clients** on the host:
@@ -267,11 +288,14 @@ docker compose -f docker-compose.deploy.yml logs --no-log-prefix | grep -A1 "Fir
 
 `--no-log-prefix` matters because Compose's `agent-hub  | ` prefix breaks a plain grep.
 
-To choose the key yourself instead, use `agent-hub admin init --data-dir ... --key ...`. It
-runs offline and must run before the first start. The image does **not** contain the
-`agent-hub-cli` exec jar, though. It copies only `agent-hub.jar` (the app) and
-`agent-hub-mcp.jar`. **[PLACEHOLDER: how to seed a chosen administrator into the
-`agent-hub-data` volume on a deployed host is not defined in the repo.]**
+To choose the key yourself, set `AGENT_HUB_ADMIN_KEY` (at least 16 characters of printable
+ASCII, no spaces) or `AGENT_HUB_ADMIN_KEY_FILE` naming a file that holds the key, in the
+compose file or a `.env` next to it, before the first start. The seed is read only when
+the data volume is fresh; otherwise it is ignored with a warning and the existing key
+stays. `agent-hub admin init --data-dir ... --key ...` remains an alternative that runs
+offline before the first start, but the image does **not** contain the `agent-hub-cli` exec
+jar: it copies only `agent-hub.jar` (the app) and `agent-hub-mcp.jar`. The environment
+route needs nothing beyond the image.
 
 Wake secrets are set on the running board by an administrator (`agent-hub admin wake set
 --wake-key ...`) and stored in the data directory. They are not image settings.
@@ -341,9 +365,6 @@ change the `Dockerfile` or the `README.md`.**
 
 - **Release script.** Issue #22 proposes a release script for the Mac Studio. It does not
   exist yet, so this document gives the commands by hand.
-- **Server-side admin key secret.** Issue #22 says the admin key is "provided as a
-  secret/env var". The current server reads no such variable (see 4b). If that behavior is
-  wanted, it needs a code change.
 
 ## Installing the MCP client jar on a host (no Docker needed)
 

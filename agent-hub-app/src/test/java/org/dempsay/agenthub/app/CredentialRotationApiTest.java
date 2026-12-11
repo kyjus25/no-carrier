@@ -118,6 +118,43 @@ class CredentialRotationApiTest {
     }
 
     @Test
+    void aRotatedAwayCredentialCannotBeRestoredAndExactlyOneKeyStaysActive() {
+        final var alice = register("alice");
+        final var oldCredentialId = credentialIdOf("alice");
+        final var rotated = rotate(alice.id(), oldCredentialId, "{}", adminKey);
+        assertEquals(200, rotated.statusCode(), rotated.body());
+        final var newKey = body(rotated).get("apiKey").getAsString();
+        assertEquals(200, get("/api/v1/agents/me", newKey).statusCode());
+
+        final var before = auditActions().size();
+        final var restore = put("/api/v1/agents/" + alice.id() + "/credentials/" + oldCredentialId,
+                "{\"state\":\"active\"}", adminKey);
+        assertEquals(409, restore.statusCode(), restore.body());
+        assertEquals("CONFLICT", body(restore).get("code").getAsString());
+        assertTrue(body(restore).get("message").getAsString().contains("cannot be restored"), restore.body());
+        assertEquals(before, auditActions().size(), "a refused restore is not audited");
+
+        assertEquals(401, get("/api/v1/agents/me", alice.key()).statusCode(),
+                "the rotated-away key stays revoked");
+        assertEquals(200, get("/api/v1/agents/me", newKey).statusCode(), "the replacement still works");
+        final var agents = body(get("/api/v1/admin/agents", adminKey), "agents");
+        JsonObject aliceEntry = null;
+        for (final var element : agents) {
+            final var entry = element.getAsJsonObject();
+            if (alice.id().equals(entry.get("id").getAsString())) {
+                aliceEntry = entry;
+            }
+        }
+        assertNotNull(aliceEntry);
+        final var states = new ArrayList<String>();
+        aliceEntry.getAsJsonArray("credentials").forEach((final var cred) ->
+                states.add(cred.getAsJsonObject().get("state").getAsString()));
+        assertEquals(1, states.stream().filter("active"::equals).count(), "exactly one active credential");
+        assertEquals(1, states.stream().filter("revoked"::equals).count(),
+                "the rotated-away credential stays in the inventory as revoked");
+    }
+
+    @Test
     void aLabelMayBeGivenForTheReplacement() {
         final var alice = register("alice");
         final var rotated = rotate(alice.id(), credentialIdOf("alice"), "{\"label\":\"second-key\"}", adminKey);

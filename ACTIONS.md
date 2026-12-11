@@ -526,6 +526,86 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
   the key working and unaudited) and a bootstrap-administrator self-rotation case (old bootstrap key
   401s, new key works, audit row holds the admin actor and no key).
 
+## 2026-12-10 — #38 seed a fresh board's admin key from the environment
+
+- `AppConfig` gains an `adminKeySeed` component resolved from `AGENT_HUB_ADMIN_KEY` (inline wins
+  when both are set) or `AGENT_HUB_ADMIN_KEY_FILE` (trailing newline trimmed; for Docker secrets).
+  Validation: trimmed, at least 16 characters (the CLI's `MIN_KEY_LENGTH`), printable ASCII with no
+  spaces; blank or unset means "no seed". Invalid values fail at config time with an error that
+  never carries the key. `toString()` redacts the seed as `adminKeySeed=[set]`.
+- `HubRuntime.start` seeds from the config only when `bootstrap().adminExists()` is false; with an
+  existing admin and a seed it logs a generic warning (no key) and keeps the existing key. With no
+  seed the generated 32-char hex key behavior is unchanged.
+- `AgentHubApp` suppresses the one-time key banner when a seed was supplied (Docker logs capture
+  stdout); it prints a note that the key was seeded from the environment instead.
+- Docs: INSTALL (env-var note, "Choosing your own administrator key" section, compose example,
+  troubleshooting row, dropped the #22 "not supported yet" bullet), DOCKERHUB (env section and
+  compose example), RELEASE (4b and the compose example; dropped the #22 "not decided yet" bullet),
+  and the repo `docker-compose.yml`. The Dockerfile needs no change: it bakes no secret; the key
+  arrives at runtime only.
+- Tests: `AdminKeySeedTest` (seeded fresh store works as admin; no seed keeps the generated-key
+  behavior; existing key preserved with a warning that carries no key) and `AppConfigAdminKeyTest`
+  (inline/file resolution, precedence, blank, invalid-key messages, unreadable file, `toString`
+  redaction, `_FILE` end-to-end). 13 new tests, all green; full `mvn -DskipDocker package` green on
+  JDK 21. Note: running `-pl agent-hub-app` without `-am` resolves stale sibling artifacts from
+  `~/.m2` and fails unrelated tests; always use `-am` or the full reactor.
+## Issue #35 — Maven site build on JDK 21 + Enforcer JDK guard (2026-12-10)
+
+- Failure reproduced on JDK 21: `mvn -DskipDocker site site:stage` died in `default-site` with
+  `NoSuchMethodError AbstractVersionsReport.getOutputPath` — the inherited versions-maven-plugin
+  reports (declared in `dempsay-parent` `<reporting>`) are incompatible with maven-site-plugin 3.12.1.
+  The parent's own workaround (`generateReports=false`) is `<inherited>false</inherited>`, so
+  consumers do not get it.
+- Fix in root `pom.xml` (58 lines, new `<build><plugins>`):
+  - `maven-site-plugin` with `<generateReports>false</generateReports>` — disables report generation
+    while doc pages and staging still work; mirrors the dempsay-felix-parent decision.
+  - Two `maven-enforcer-plugin` executions of `requireJavaVersion [21,22)`: `enforce-java-version`
+    at `validate` and `enforce-java-version-pre-site` at `pre-site`. Two executions because the
+    `enforce` goal has no `phases` parameter (confirmed from enforcer 3.1.0 plugin.xml); each has
+    its own `<configuration>` to avoid config-merge ambiguity with the parent's `enforce-maven`
+    execution. The site lifecycle never runs tests, so `CompiledReleaseMatchesTestJvmTest` alone
+    cannot guard site builds.
+- Verified on JDK 21: `mvn -DskipDocker site site:stage` BUILD SUCCESS, all 7 reactor projects
+  (previously root FAILURE, all modules SKIPPED); staged output under `target/staging`.
+- Guard check on the default JDK (26.0.1, Homebrew first on PATH): `mvn -B -DskipDocker validate`
+  and `mvn -B -DskipDocker site` both fail fast with
+  "Detected JDK Version: 26.0.1 is not in the allowed range [21,22)" at the respective execution.
+- `mvn -B verify` on JDK 21: BUILD SUCCESS, 353 tests, 0 failures, ~1 min; both new Enforcer
+  executions ran at `validate` during the normal build (14 executions each alongside `enforce-maven`).
+- `mvn tidy:pom` is clean; diff contains only the intended addition.
+- Docs updated: RELEASE.md §1b adds the site build command and the generateReports/Enforcer note;
+  AGENTS.md "Validation command" adds the site command, the Enforcer guard note, and the JDK 21
+  rationale. TODO.md row added for #35.
+- Commit pending with `Fixes #35` on `nc/35-maven-site-build-and-jdk-guard`; no push, no PR.
+## 2026-12-10 — #39 credential-rotation console UI (`feature/issue-39-credential-rotation-ui`, off master 6940c58)
+
+- API token tab: **Rotate key** (self-service `POST /api/v1/agents/me/credentials/rotate`) behind the
+  shared confirm dialog, which (with the note under the button and the failure toast) carries the
+  lost-response recovery: the old key is already dead and an administrator must re-issue a key. On
+  success the new key is adopted into `no-carrier.key`/`keyInput` and the poll restarts, so the tab
+  never keeps showing the dead token as current; the button is disabled while the field holds an
+  unsaved different key or a rotation is in flight.
+- Agents tab: a **Rotate** action next to Revoke/Restore on each active credential (administrator
+  route `POST /api/v1/agents/{agent}/credentials/{credential}/rotate`, same confirm). Both flows show
+  the new key exactly once in a `createdApiKey`-style dialog with Copy key, cleared on Done/Esc/
+  logout and never logged. Rotating another agent leaves the caller's session key untouched and
+  refreshes the inventory; rotating the caller's own agent adopts the new key (no route exposes the
+  current credential id, and either key is the same agent). No label field: the old label carries over.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (rebase onto master d2a7d81)
+
+- Rebased onto `origin/master` (`d2a7d81`, clean; master had only touched `scripts/`). `finishRotation` now shows an error toast instead of silently returning when a rotation response carries no `apiKey`, and the admin-self adoption check (`res.agentId === this.agentId`) carries a comment explaining it keys on agent id because no endpoint exposes the current credential id. No console JS test harness exists for this path (existing console tests only check the served shell), so no test was added.
+
+## 2026-12-11 — #39 credential-rotation console UI review fixes (Ember re-review nits)
+
+- `finishRotation`'s missing-`apiKey` path now refreshes the admin inventory before returning, so a malformed rotation response no longer leaves the rotated-away credential showing as active. Starting a second credential rotation while one is in flight now toasts "A credential rotation is already in progress." (both in `askRotateCredential` and in `rotateCredential`'s guard) instead of silently no-oping. `HttpApiTest.consoleShellNeverContainsTheApiKey` now also asserts the served shell carries both rotate endpoints, the rotated-key dialog, and that in-flight toast, guarding against accidental removal (still shell-only; no console JS harness).
+
+## 2026-12-11 — #46 review fix: revoked credentials cannot be restored (at most one active key)
+
+- Console Agents tab: the credential row no longer offers Restore. Rotate and Revoke render only for an active credential; a revoked credential stays listed with an error badge marked `revoked` and no action. The revoke confirm now says revoking is permanent for that key (rotate instead to issue a replacement).
+- Server: `PUT /api/v1/agents/{agent}/credentials/{credential}` with `{"state":"active"}` is rejected `409 CONFLICT` ("A credential that is revoked cannot be restored") for any non-active credential in `AgentLifecycleService`; `CredentialServicePort.restore`, its implementation, and the `credential.restore` audit action are removed, so no route can re-enable a revoked key. Audit of the other credential paths: agent creation and bootstrap create a credential only for a brand-new agent, rotation replaces one-for-one under lock (exactly one concurrent winner, already tested), and no endpoint issues a second credential to an existing agent — so at most one active key per agent holds on every HTTP path. ARCHITECTURE's credential bullets updated to match; agent lifecycle reactivate is untouched and never revives a credential.
+- Consequence, deliberate per Justin's review: a standalone-revoked key cannot be brought back either — rotation is the replacement path. Tests: `AgentLifecycleTest` (restore rejected after plain revoke and after rotation, exactly one active), `AgentAdminApiTest` (restore `409`, unaudited, key stays `401`), `CredentialRotationApiTest` (rotated-away restore rejected over HTTP, inventory shows one active + one revoked), `HttpApiTest` shell (no Restore affordance, revoked `badge-error` marking, Revoke only when active). Full offline build green: 355 tests, 0 failures, 0 checkstyle violations.
+
 ## 2026-12-10 — #49 console: mark replies in the open thread read on arrival (Fixes #49)
 
 - `web/console.html` only; no server/API change. New `markOpenThreadArrivals(batch, channelId, knownIds)`: driven by the arriving batch (ids not known before the ingest whose `threadId`/`parentMessageId`/`id` is the open thread), not by the last unread snapshot, so `markThreadRead`'s snapshot guard cannot skip it and no un-awaited `loadUnread()` can resurrect the badge afterwards. Channel-scoped `upTo` semantics are unchanged (open thread's latest message, as on open). Callers await it and skip their own `loadUnread()` when it marks.
@@ -538,3 +618,4 @@ The agents/channels/wake/moderation *preview* branches were deleted after their 
 - `web/console.html` only; no server/API change. New `_paneBackgrounded` transition flag registered in `init()`: window `blur` and a hidden `visibilitychange` set it (seeded when the page loads hidden), and the first `focus` / visible event consumes it and calls the existing `startPoll()`, which aborts the parked long-poll (bumping `streamGen`) and re-enters `stream()` fetching since the channel-scoped cursor — unmoved while away, so everything missed comes back through the normal poll path and the pass-1 `markOpenThreadArrivals` marks an open-thread reply that landed during the backgrounded period, with no duplicate marking logic; the `streamGen` guard drops the aborted poll's batch, so nothing is ingested or marked twice.
 - Guards: a regain with no key/channel, or while `messagesLoading`, consumes the flag without restarting (`loadMessages` fetches fresh and starts the poll itself); a focus while still hidden re-arms backgrounded instead of refetching; repeated focus/visible events with no intervening blur/hide — and the paired focus+visibilitychange that fire together — refetch at most once per regain, so there is no tight refetch loop. After the refetch, `stream()`'s recursion resumes the normal 25s long-poll cadence from that fetch (countdown reset there).
 - Verified: headless Deno harness extracting `noCarrierApp()` from the shipped HTML against a fake long-poll `api()` that withholds delivery while backgrounded (55 checks: stray focus no-op, regain triggers exactly one refetch batch since the unmoved cursor, open-thread arrival marked read exactly once with `upTo` at that reply, non-open-thread arrival stays unread, repeated/paired focus+visibility events do not loop, hidden-tab and focus-while-hidden handling, no-key/`messagesLoading` guards, normal foreground delivery still ingests+marks once and re-parks, aborted-poll race ingests/marks once, and `init()` listener wiring) — all pass. Full offline JDK 21 build green: 353 tests, 0 failures/errors/skipped, checkstyle gate passed. Two-session browser check and screenshots/recording are a separate follow-up.
+

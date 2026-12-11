@@ -1,6 +1,9 @@
 package org.dempsay.agenthub.app.config;
 
+import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -23,6 +26,11 @@ import org.dempsay.agenthub.core.HubDefaults;
  * @param apiProxyTimeoutSeconds upstream request timeout for proxied calls; must be positive.
  *        The default sits well above the longest board long-poll (60 seconds) so held polls
  *        complete, while a hung upstream fails instead of tying up the proxy forever
+ * @param adminKeySeed administrator key to seed into a fresh store, or null to let the
+ *        server generate one on first start. Supplied through {@code AGENT_HUB_ADMIN_KEY}
+ *        or {@code AGENT_HUB_ADMIN_KEY_FILE} (a Docker-secret style file). Read only when
+ *        the store has no administrator yet; otherwise ignored with a warning. Never logged
+ *        or printed, and {@code toString} redacts it
  * @author Shawn Dempsay {@literal <shawn@dempsay.org>}
  * @since 1.0.0
  */
@@ -36,7 +44,8 @@ public record AppConfig(
         boolean persistent,
         Path mcpJar,
         String apiProxyBaseUrl,
-        int apiProxyTimeoutSeconds) {
+        int apiProxyTimeoutSeconds,
+        String adminKeySeed) {
 
     public static final int DEFAULT_PORT = 8080;
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 16384;
@@ -46,11 +55,67 @@ public record AppConfig(
     public static final int DEFAULT_API_PROXY_MAX_BODY_BYTES = 4 * 1024 * 1024;
     public static final String LOOPBACK = "127.0.0.1";
 
+    /** Environment variable holding a chosen administrator key for a fresh board. */
+    public static final String ADMIN_KEY_ENV = "AGENT_HUB_ADMIN_KEY";
+
+    /** Environment variable naming a file that holds the chosen administrator key. */
+    public static final String ADMIN_KEY_FILE_ENV = "AGENT_HUB_ADMIN_KEY_FILE";
+
+    /** Shortest accepted seeded administrator key; matches the CLI's minimum. */
+    public static final int MIN_ADMIN_KEY_LENGTH = 16;
+
     public AppConfig {
         apiProxyBaseUrl = normalizeApiProxyBaseUrl(apiProxyBaseUrl);
         if (apiProxyTimeoutSeconds <= 0) {
             throw new IllegalArgumentException(
                     "apiProxyTimeoutSeconds must be positive but got: " + apiProxyTimeoutSeconds);
+        }
+        adminKeySeed = normalizeAdminKeySeed(adminKeySeed);
+    }
+
+    /**
+     * Renders the configuration with the seeded administrator key redacted, so a
+     * configuration dump cannot carry the key.
+     *
+     * @return string representation
+     * @since 1.1.0
+     */
+    @Override
+    public String toString() {
+        return "AppConfig[dataDir=" + dataDir + ", bindAddress=" + bindAddress + ", port=" + port
+                + ", maxMessageSize=" + maxMessageSize + ", heartbeatTimeoutSeconds=" + heartbeatTimeoutSeconds
+                + ", pbkdf2Iterations=" + pbkdf2Iterations + ", persistent=" + persistent + ", mcpJar=" + mcpJar
+                + ", apiProxyBaseUrl=" + apiProxyBaseUrl + ", apiProxyTimeoutSeconds=" + apiProxyTimeoutSeconds
+                + ", adminKeySeed=" + (adminKeySeed == null ? "null" : "[set]") + "]";
+    }
+
+    private static String normalizeAdminKeySeed(final String value) {
+        if (value == null) {
+            return null;
+        }
+        final var trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        requireValidAdminKeySeed("adminKeySeed", trimmed);
+        return trimmed;
+    }
+
+    /**
+     * Validates a seeded administrator key. The value itself is never placed in the
+     * message: an invalid key must not end up in a log line.
+     */
+    private static void requireValidAdminKeySeed(final String label, final String value) {
+        if (value.length() < MIN_ADMIN_KEY_LENGTH) {
+            throw new IllegalArgumentException(
+                    label + " must be at least " + MIN_ADMIN_KEY_LENGTH + " characters");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            final var c = value.charAt(i);
+            if (c < '!' || c > '~') {
+                throw new IllegalArgumentException(
+                        label + " must be printable ASCII with no spaces");
+            }
         }
     }
 
@@ -94,7 +159,7 @@ public record AppConfig(
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations) {
         this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, true, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, null);
     }
 
     /**
@@ -112,7 +177,7 @@ public record AppConfig(
     public AppConfig(final Path dataDir, final String bindAddress, final int port, final int maxMessageSize,
             final int heartbeatTimeoutSeconds, final int pbkdf2Iterations, final boolean persistent) {
         this(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations, persistent, null,
-                null, DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                null, DEFAULT_API_PROXY_TIMEOUT_SECONDS, null);
     }
 
     /**
@@ -125,7 +190,7 @@ public record AppConfig(
     public static AppConfig onDisk(final Path dataDir, final int port) {
         return new AppConfig(dataDir, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, true, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, null);
     }
 
     /**
@@ -137,7 +202,7 @@ public record AppConfig(
     public static AppConfig inMemory(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, DEFAULT_PBKDF2_ITERATIONS, false, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, null);
     }
 
     /**
@@ -149,7 +214,7 @@ public record AppConfig(
     public static AppConfig inMemoryForTests(final int port) {
         return new AppConfig(null, LOOPBACK, port, DEFAULT_MAX_MESSAGE_SIZE,
                 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, 1000, false, null, null,
-                DEFAULT_API_PROXY_TIMEOUT_SECONDS);
+                DEFAULT_API_PROXY_TIMEOUT_SECONDS, null);
     }
 
     public static final String USAGE = """
@@ -167,6 +232,12 @@ public record AppConfig(
               --api-proxy-timeout N    upstream timeout in seconds for proxied requests (default 120;
                                      env AGENT_HUB_API_PROXY_TIMEOUT)
               --help                   show this message
+
+            The administrator key is deliberately not a command-line option, which would
+            leave it in shell history. To seed a chosen key into a fresh board, set the
+            env AGENT_HUB_ADMIN_KEY, or AGENT_HUB_ADMIN_KEY_FILE naming a file that holds
+            the key (a Docker secret). The value is read only when the store has no
+            administrator yet; an existing key is never overridden.
             """;
 
     private static final Map<String, String> ENV_BY_OPTION = Map.of(
@@ -206,7 +277,50 @@ public record AppConfig(
                 persistent,
                 resolvePath(args, "--mcp-jar"),
                 resolveString(args, "--api-proxy", null),
-                resolveInt(args, "--api-proxy-timeout", DEFAULT_API_PROXY_TIMEOUT_SECONDS));
+                resolveInt(args, "--api-proxy-timeout", DEFAULT_API_PROXY_TIMEOUT_SECONDS),
+                resolveAdminKeySeed(System.getenv(ADMIN_KEY_ENV), System.getenv(ADMIN_KEY_FILE_ENV)));
+    }
+
+    /**
+     * Resolves the administrator key seed from the environment. The plain variable
+     * wins when both are set; the {@code _FILE} variant names a file holding the key
+     * (a Docker secret), and its trailing newline is trimmed. Blank or unset means
+     * "no seed", and the server generates a key on first start. Invalid values fail
+     * here, before any store is touched, with a message that never carries the key.
+     *
+     * @param inlineValue value of {@code AGENT_HUB_ADMIN_KEY}, or null
+     * @param fileValue value of {@code AGENT_HUB_ADMIN_KEY_FILE}, or null
+     * @return the trimmed seed, or null when neither is set
+     * @throws IllegalArgumentException if a supplied value is invalid or unreadable
+     * @since 1.1.0
+     */
+    static String resolveAdminKeySeed(final String inlineValue, final String fileValue) {
+        if (inlineValue != null && !inlineValue.isBlank()) {
+            return requireSeed(ADMIN_KEY_ENV, inlineValue.trim());
+        }
+        if (fileValue != null && !fileValue.isBlank()) {
+            final Path path;
+            try {
+                path = Path.of(fileValue.trim());
+            } catch (final InvalidPathException e) {
+                throw new IllegalArgumentException(
+                        ADMIN_KEY_FILE_ENV + " must name a usable file path but got an unusable one", e);
+            }
+            final String text;
+            try {
+                text = Files.readString(path);
+            } catch (final IOException e) {
+                throw new IllegalArgumentException(
+                        ADMIN_KEY_FILE_ENV + " names a file that cannot be read: " + path, e);
+            }
+            return requireSeed(ADMIN_KEY_FILE_ENV, text.trim());
+        }
+        return null;
+    }
+
+    private static String requireSeed(final String label, final String value) {
+        requireValidAdminKeySeed(label, value);
+        return value;
     }
 
     /**
@@ -218,7 +332,7 @@ public record AppConfig(
      */
     public AppConfig withMcpJar(final Path jar) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, jar, apiProxyBaseUrl, apiProxyTimeoutSeconds);
+                persistent, jar, apiProxyBaseUrl, apiProxyTimeoutSeconds, adminKeySeed);
     }
 
     /**
@@ -231,7 +345,7 @@ public record AppConfig(
      */
     public AppConfig withApiProxy(final String baseUrl) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, mcpJar, baseUrl, apiProxyTimeoutSeconds);
+                persistent, mcpJar, baseUrl, apiProxyTimeoutSeconds, adminKeySeed);
     }
 
     /**
@@ -244,7 +358,19 @@ public record AppConfig(
      */
     public AppConfig withApiProxyTimeout(final int timeoutSeconds) {
         return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
-                persistent, mcpJar, apiProxyBaseUrl, timeoutSeconds);
+                persistent, mcpJar, apiProxyBaseUrl, timeoutSeconds, adminKeySeed);
+    }
+
+    /**
+     * Copy with an administrator key seed for a fresh store.
+     *
+     * @param seed the chosen key, or null to keep generating one on first start
+     * @return copy
+     * @since 1.1.0
+     */
+    public AppConfig withAdminKeySeed(final String seed) {
+        return new AppConfig(dataDir, bindAddress, port, maxMessageSize, heartbeatTimeoutSeconds, pbkdf2Iterations,
+                persistent, mcpJar, apiProxyBaseUrl, apiProxyTimeoutSeconds, seed);
     }
 
     private static String resolveString(final String[] args, final String option, final String fallback) {

@@ -68,6 +68,10 @@ services:
       - "127.0.0.1:18080:8080"
     volumes:
       - agent-hub-data:/data
+    environment:
+      # Optional: seed a chosen administrator key into a fresh board. Leave empty
+      # (or unset) to have the board generate one and print it on first start.
+      AGENT_HUB_ADMIN_KEY: ${AGENT_HUB_ADMIN_KEY:-}
     restart: unless-stopped
 
 volumes:
@@ -124,10 +128,15 @@ These are read by the image's server. Each has a matching command-line option in
 | `AGENT_HUB_HEARTBEAT_TIMEOUT` | `300` | Expected heartbeat interval, in seconds. |
 | `AGENT_HUB_PBKDF2_ITERATIONS` | `1000` | API key hashing cost. |
 
-**There is no environment variable for the administrator key.** The server creates the
-administrator on first start and prints the key once, as shown above. Wake secrets are
-set on the running board by an administrator and stored in the data directory. They are
-not image settings, and nothing secret is baked into the image.
+Two more variables concern the administrator key and are normally left unset.
+`AGENT_HUB_ADMIN_KEY` seeds a chosen key into a fresh board (at least 16 characters of
+printable ASCII); `AGENT_HUB_ADMIN_KEY_FILE` names a file holding that key, for Docker
+secrets. The seed is read only when the data volume is fresh; if the volume already holds
+a board it is ignored with a warning, and the existing key stays. Neither variable has a
+command-line option, and the board never prints or logs the value. Without a seed the
+server creates the administrator on first start and prints the key once, as shown above.
+Wake secrets are set on the running board by an administrator and stored in the data
+directory. They are not image settings, and nothing secret is baked into the image.
 
 ## Environment variables (clients)
 
