@@ -12,6 +12,18 @@
   <artifactId>agent-hub-app</artifactId>
   <packaging>jar</packaging>
 
+  <properties>
+    <!-- Pinned esbuild release for the console bundle; per-platform tarballs and
+         their SHA-256 checksums are selected by the profiles below. Refs #71. -->
+    <esbuild.version>0.25.10</esbuild.version>
+    <!-- Pinned tailwindcss-extra release for compiling the console CSS. This is
+         the community standalone Tailwind CLI with daisyUI bundled as a plugin
+         (Tailwind CSS 4.3.4 + daisyUI 5.7.50 in 2.10.35); the official standalone
+         CLI ships no daisyUI plugin. Per-platform binaries and their SHA-256
+         checksums are selected by the profiles below. Refs #71. -->
+    <tailwindcss-extra.version>2.10.35</tailwindcss-extra.version>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>org.dempsay.agenthub</groupId>
@@ -54,6 +66,191 @@
     </resources>
     <plugins>
       <!--
+        Bundles the console ES modules under src/main/web into target/classes/web
+        at generate-resources (before resources are copied alongside them).
+        The pinned esbuild binary is fetched directly from the npm registry's
+        per-platform package tarball (download-maven-plugin, SHA-256 verified,
+        cached under the local Maven repository so offline builds reuse it),
+        unpacked into target/esbuild, and run with exec-maven-plugin. No Node,
+        npm, Deno, package.json or node_modules is involved; the Go binary is
+        static, so the linux-arm64 build runs on Alpine/musl. Sourcemaps are
+        deliberately off (variant 1's mvnpm plugin hardcoded them on, shipping
+        ~277KB of .map files in the jar that nothing serves). Refs #71.
+      -->
+      <plugin>
+        <groupId>com.googlecode.maven-download-plugin</groupId>
+        <artifactId>download-maven-plugin</artifactId>
+        <version>1.13.0</version>
+        <!-- readTimeOut (milliseconds; plugin default 3000, also bounds connect)
+             is raised on both executions below: the ~40MB tailwindcss-extra
+             binary downloads slowly on the Alpine Pi and repeatedly tripped
+             "Read timed out", leaving a truncated binary. alwaysVerifyChecksum
+             re-hashes an existing target file (the cache lookup likewise
+             checksums its copy) so a truncated leftover is discarded and
+             re-downloaded instead of reused (SIGBUS at compile-console-css);
+             it is purely local hashing, so offline builds still reuse a
+             valid cache. -->
+        <executions>
+          <execution>
+            <id>fetch-esbuild</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>wget</goal>
+            </goals>
+            <configuration>
+              <uri>https://registry.npmjs.org/@esbuild/${esbuild.platform}/-/${esbuild.platform}-${esbuild.version}.tgz</uri>
+              <outputDirectory>${project.build.directory}/esbuild</outputDirectory>
+              <sha256>${esbuild.sha256}</sha256>
+              <unpack>true</unpack>
+              <!-- The tarball's npm metadata is not a project package.json; skip it
+                   so no package.json appears anywhere in the build tree. -->
+              <excludes>
+                <exclude>package/package.json</exclude>
+              </excludes>
+              <failOnError>true</failOnError>
+              <readTimeOut>600000</readTimeOut>
+              <alwaysVerifyChecksum>true</alwaysVerifyChecksum>
+            </configuration>
+          </execution>
+          <!--
+            Fetches the pinned tailwindcss-extra standalone binary (no npm
+            tarball here: one raw binary per platform from the GitHub release,
+            SHA-256 verified against the profile table below, cached in the
+            local Maven repository so offline builds reuse it). The binary is
+            built by a community maintainer from patches over upstream
+            Tailwind, which is the trust/maintenance tradeoff accepted for
+            getting daisyUI's @plugin in a standalone binary at all; the
+            official CLI only works with the full vendored daisyUI CSS file,
+            whose compiled output keeps all ~1.18MB of it. The linux-arm64
+            asset is the musl build for Alpine build hosts (the Pi); running
+            it needs libstdc++/libgcc installed at build time only
+            (apk add libstdc++ libgcc) - the shipped jar needs neither.
+          -->
+          <execution>
+            <id>fetch-tailwindcss</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>wget</goal>
+            </goals>
+            <configuration>
+              <uri>https://github.com/dobicinaitis/tailwind-cli-extra/releases/download/v${tailwindcss-extra.version}/tailwindcss-extra-${tailwind.platform}</uri>
+              <outputDirectory>${project.build.directory}/tailwindcss</outputDirectory>
+              <sha256>${tailwind.sha256}</sha256>
+              <failOnError>true</failOnError>
+              <readTimeOut>600000</readTimeOut>
+              <alwaysVerifyChecksum>true</alwaysVerifyChecksum>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.5.0</version>
+        <executions>
+          <execution>
+            <id>bundle-console</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>${project.build.directory}/esbuild/package/bin/esbuild</executable>
+              <arguments>
+                <argument>${project.basedir}/src/main/web/js/console.js</argument>
+                <argument>--bundle</argument>
+                <argument>--minify</argument>
+                <argument>--format=esm</argument>
+                <!-- Content-hashed entry name (8 chars, [A-Z2-7]) so the bundle can be
+                     cached immutably without serving stale JS after an upgrade; the
+                     stamp-console-assets step below learns the emitted name from the
+                     metafile and stamps it into the served HTML. Refs #71. -->
+                <argument>--entry-names=console-[hash]</argument>
+                <argument>--metafile=${project.build.directory}/esbuild-metafile.json</argument>
+                <argument>--outdir=${project.build.outputDirectory}/web</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <!-- The downloaded Tailwind binary lands without the execute bit;
+               a tarball unpack would preserve it, a raw file download does not. -->
+          <execution>
+            <id>chmod-tailwindcss</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>chmod</executable>
+              <arguments>
+                <argument>+x</argument>
+                <argument>${project.build.directory}/tailwindcss/tailwindcss-extra-${tailwind.platform}</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <!--
+            Compiles src/main/web/tailwind.css (Tailwind + @plugin "daisyui" +
+            console.css) into target/classes/web/console.css as an intermediate.
+            The stamp-console-assets step below hashes those exact bytes
+            (SHA-256, first 16 hex chars), renames the file to
+            console-<hash>.css, deletes the unhashed intermediate and stamps
+            both hashed names into the copied console.html. Authoritative
+            scanning is the entry's explicit @source list (source(none) turns
+            automatic detection off). The minify flag's LightningCSS step prints two
+            warnings about empty selectors in daisyUI's .join/btn-group
+            z-index @scope rules and drops those two rules; the console uses
+            neither .join nor button groups, and every class it does use is
+            present in the output (HttpApiTest asserts the served CSS).
+          -->
+          <execution>
+            <id>compile-console-css</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>${project.build.directory}/tailwindcss/tailwindcss-extra-${tailwind.platform}</executable>
+              <arguments>
+                <argument>-i</argument>
+                <argument>${project.basedir}/src/main/web/tailwind.css</argument>
+                <argument>-o</argument>
+                <argument>${project.build.outputDirectory}/web/console.css</argument>
+                <argument>--minify</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <!--
+            Finalizes the content-hashed console asset names (#71 cache busting).
+            Runs at process-classes, after process-resources has copied
+            console.html into target/classes/web: the single-file Java build
+            helper (JDK only, no Node/npm/plugin download) learns the emitted
+            JS name from esbuild's metafile, hashes the compiled CSS bytes
+            (SHA-256 truncated to 16 hex chars) and renames that file, deletes
+            stale/unhashed console assets left by incremental builds, and
+            stamps both hashed names into the copied HTML in place of the
+            __CONSOLE_JS_ASSET__/__CONSOLE_CSS_ASSET__ placeholders. Every
+            input is a pure function of file content (no timestamps, paths or
+            randomness), so Mac and Pi builds emit byte-identical files under
+            identical hashed names. ${java.home} is the JDK 21 running this
+            build (enforced at validate), not whatever java is first on PATH.
+          -->
+          <execution>
+            <id>stamp-console-assets</id>
+            <phase>process-classes</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>${java.home}/bin/java</executable>
+              <arguments>
+                <argument>${project.basedir}/build-support/StampConsoleAssets.java</argument>
+                <argument>${project.build.directory}/esbuild-metafile.json</argument>
+                <argument>${project.build.outputDirectory}/web</argument>
+              </arguments>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <!--
         Attaches a self-contained runnable jar alongside the plain OSGi bundle.
         The main artifact stays a bundle; only the 'exec' classifier is shaded.
       -->
@@ -94,4 +291,212 @@
       </plugin>
     </plugins>
   </build>
+
+  <!--
+    Host platform (Maven built-in OS activation on os.name/os.arch) ->
+    @esbuild/<platform> npm package, with the SHA-256 of the ${esbuild.version}
+    tarball as downloaded from registry.npmjs.org (recompute with
+    `shasum -a 256` when bumping esbuild.version). HotSpot reports x64 Linux
+    as arch "amd64" and some JVMs as "x86_64", and arm64 Linux as "aarch64"
+    or "arm64", so those spellings each get a profile. On an unsupported host
+    no profile sets esbuild.platform/sha256 and the download fails fast.
+    Refs #71.
+  -->
+  <profiles>
+    <profile>
+      <id>esbuild-darwin-arm64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>darwin-arm64</esbuild.platform>
+        <esbuild.sha256>dd339e37292a711b2eba546fb1df36dd9f846a849ac3edfd3ac5271b5022f323</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-darwin-x64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>x86_64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>darwin-x64</esbuild.platform>
+        <esbuild.sha256>a5ad622ddbad84c3c73798916cde1172572d2eeb9c9536538386a3fb7ab9f943</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-darwin-x64-amd64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>darwin-x64</esbuild.platform>
+        <esbuild.sha256>a5ad622ddbad84c3c73798916cde1172572d2eeb9c9536538386a3fb7ab9f943</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-linux-arm64</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>linux-arm64</esbuild.platform>
+        <esbuild.sha256>eaaf07877399bc9f678492dffd1eb655d7902a09ba5e36d3ab6f31632b12f5d5</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-linux-arm64-arm64arch</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>arm64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>linux-arm64</esbuild.platform>
+        <esbuild.sha256>eaaf07877399bc9f678492dffd1eb655d7902a09ba5e36d3ab6f31632b12f5d5</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-linux-x64</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>linux-x64</esbuild.platform>
+        <esbuild.sha256>25a7b968b8e5172baaa8f44f91b71c1d2d7e760042c691f22ab59527d870d145</esbuild.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>esbuild-linux-x64-x86_64</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>x86_64</arch>
+        </os>
+      </activation>
+      <properties>
+        <esbuild.platform>linux-x64</esbuild.platform>
+        <esbuild.sha256>25a7b968b8e5172baaa8f44f91b71c1d2d7e760042c691f22ab59527d870d145</esbuild.sha256>
+      </properties>
+    </profile>
+
+    <!--
+      Host platform -> tailwindcss-extra-<platform> release binary, with the
+      SHA-256 of the v${tailwindcss-extra.version} asset as published in the
+      GitHub release digests (recompute with `shasum -a 256` when bumping
+      tailwindcss-extra.version; the download plugin verifies it). Asset
+      names are macos-*, not darwin-*. linux-arm64 deliberately selects the
+      musl asset: the Pi build host is Alpine, and a musl binary does not run
+      on a glibc host, so a non-Alpine linux-arm64 build host needs the musl
+      loader/libstdc++ present or will fail to exec. On an unsupported host
+      no profile sets tailwind.platform/sha256 and the download fails fast.
+      Refs #71.
+    -->
+    <profile>
+      <id>tailwindcss-darwin-arm64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>macos-arm64</tailwind.platform>
+        <tailwind.sha256>a52443bdb5cf1bde19753c9a34ba80ef87318f247177103f3bad34cdd0929b07</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-darwin-x64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>x86_64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>macos-x64</tailwind.platform>
+        <tailwind.sha256>257aa98e51d9de5cfd128188feb7a7b3f70c109be9aa7a4f0990a65e135161c5</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-darwin-x64-amd64</id>
+      <activation>
+        <os>
+          <family>mac</family>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>macos-x64</tailwind.platform>
+        <tailwind.sha256>257aa98e51d9de5cfd128188feb7a7b3f70c109be9aa7a4f0990a65e135161c5</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-linux-x64</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>linux-x64</tailwind.platform>
+        <tailwind.sha256>d934e20381ef90291436f6026f7345db1ecaa3f431785a3f0f941f72c0786373</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-linux-x64-x86_64</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>x86_64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>linux-x64</tailwind.platform>
+        <tailwind.sha256>d934e20381ef90291436f6026f7345db1ecaa3f431785a3f0f941f72c0786373</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-linux-arm64-musl</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>linux-arm64-musl</tailwind.platform>
+        <tailwind.sha256>1d4b109aa8f71fb6bff605de3d703a6d591789cddd9a31fcd6adede1cca6fe81</tailwind.sha256>
+      </properties>
+    </profile>
+    <profile>
+      <id>tailwindcss-linux-arm64-musl-arm64arch</id>
+      <activation>
+        <os>
+          <family>linux</family>
+          <arch>arm64</arch>
+        </os>
+      </activation>
+      <properties>
+        <tailwind.platform>linux-arm64-musl</tailwind.platform>
+        <tailwind.sha256>1d4b109aa8f71fb6bff605de3d703a6d591789cddd9a31fcd6adede1cca6fe81</tailwind.sha256>
+      </properties>
+    </profile>
+  </profiles>
 </project>

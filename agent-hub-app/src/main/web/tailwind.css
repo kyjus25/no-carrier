@@ -1,0 +1,34 @@
+@import "tailwindcss" source(none);
+
+/* daisyUI is bundled into the pinned tailwindcss-extra binary (see
+ * agent-hub-app/pom.xml); the official standalone CLI has no daisyUI plugin.
+ * logs:false silences the plugin's banner. The default light/dark themes are
+ * emitted as before; the console's own no-carrier themes (imported last,
+ * below) override them via [data-theme] variables. */
+@plugin "daisyui" {
+  logs: false;
+}
+
+/* Automatic source detection is off (source(none) above): scan exactly the
+ * console shell and JS modules, never the vendored/browser build leftovers
+ * or generated output. The JS modules matter: markdown.js/composer.js build
+ * HTML strings with class attributes, and display.js/settings.js return
+ * class names from functions the HTML binds with :class="fn()". */
+@source "../resources/web/console.html";
+@source "./js/**/*.js";
+
+/* Safelist for class names that exist only as JS return/ternary literals
+ * (statusDotClass/connDotClass/statusBadgeClass in display.js and
+ * agentStatusBadgeClass in settings.js, plus the classes markdown.js puts
+ * on generated HTML). The scanner already finds these in the JS sources
+ * above (verified in the compiled output); this line keeps them guaranteed
+ * even if the source globs change. No class in the console is built by
+ * fragment concatenation ("bg-" + x) or template literals. */
+@source inline("bg-success bg-warning bg-error badge-success badge-error badge-warning link link-primary list-disc list-decimal bg-base-200/80 bg-base-200/70 text-[0.85em]");
+
+/* Custom console CSS: the no-carrier / no-carrier-light themes, density
+ * rules and runtime-toggled classes (mention chips, search highlight,
+ * topic/channel/settings active states). Imported last so its unlayered
+ * rules keep winning over the layered Tailwind/daisyUI output, as the
+ * separate console.css link did. */
+@import "./console.css";
