@@ -1,5 +1,5 @@
 /* Lazy module loading for secondary console surfaces (settings/search
- * modals today; the office room joins them in its own stack). Esbuild code
+ * modals and the office room). Esbuild code
  * splitting (--splitting in pom.xml) emits each dynamic import as its own
  * content-hashed chunk, so first paint downloads only the board itself:
  * a chunk is fetched on first use — or earlier, optimistically, when the
@@ -41,3 +41,4 @@ export function lazyMethods(names, loader) {
 
 export const loadSettingsModule = () => import("./components/settings.js");
 export const loadSearchModule = () => import("./components/search.js");
+export const loadOfficeModule = () => import("./components/office.js");

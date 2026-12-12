@@ -1,6 +1,7 @@
 package org.dempsay.agenthub.core.port;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.dempsay.aether.api.store.AetherPersisted;
@@ -63,6 +64,19 @@ public interface MessagePort {
      */
     ExceptionalResponse<List<AetherPersisted<MessageDto>>> list(String channelId, int limit, String before,
             String after, boolean includeArchived);
+
+    /**
+     * Finds each author's newest message across the given channels.
+     *
+     * <p>Tombstones and system messages (such as channel summaries) never count as an author's
+     * latest post, and archived messages are omitted. Authors with no qualifying message in any
+     * of the channels are absent from the result. Ordering is by {@code (createdAt, id)}.
+     *
+     * @param channelIds channel metadata ids to scan; null or empty yields an empty result
+     * @return author agent metadata id to that author's newest message, or failure
+     * @since 1.1.0
+     */
+    ExceptionalResponse<Map<String, AetherPersisted<MessageDto>>> latestByAuthor(List<String> channelIds);
 
     /**
      * Soft-delete a message (tombstone).

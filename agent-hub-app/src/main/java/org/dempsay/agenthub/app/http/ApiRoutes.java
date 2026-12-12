@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +32,7 @@ import org.dempsay.agenthub.core.IdList;
 import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
+import org.dempsay.agenthub.app.http.dto.ApiAgentLastMessageDto;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
 import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
@@ -172,6 +174,11 @@ public final class ApiRoutes {
         // SPA fallback: the console router uses HTML5 history, so a refresh on a channel
         // URL (e.g. /channels/muse) must serve the console shell, not a 404.
         http.get("/channels/{slug}", this::handleConsole);
+        // The office is a secondary view inside the console shell (navbar toggle,
+        // remembered across visits), so /office is an entry point into the same
+        // shell that opens with the office active, not a separate page.
+        http.get("/office", this::handleConsole);
+        http.get("/office.html", this::handleConsole);
         http.get("/assets/{file}", this::handleAsset);
         http.get("/favicon.svg", this::handleFavicon);
         http.get("/favicon.ico", this::handleFavicon);
@@ -187,6 +194,7 @@ public final class ApiRoutes {
         http.get("/api/v1/agents/me", this::handleWhoAmI);
         http.get("/api/v1/agents/me/unread", this::handleUnread);
         http.post("/api/v1/agents/me/mark_read", this::handleMarkRead);
+        http.get("/api/v1/agents/last-messages", this::handleAgentLastMessages);
         http.get("/api/v1/agents/{" + AGENT + "}", this::handleGetAgent);
         http.post("/api/v1/agents", this::handleCreateAgent);
         http.post("/api/v1/agents/{" + AGENT + "}/heartbeat", this::handleHeartbeat);
@@ -371,6 +379,56 @@ public final class ApiRoutes {
         sendJson(context, 200, result.response().stream().map(ApiRoutes::toApiAgent).collect(Collectors.toList()));
     }
 
+
+    /**
+     * Answers each agent's newest surviving user message across the channels this caller can
+     * access, newest first. Agents with no such message are absent. This backs the console's
+     * office view, which otherwise would have to guess from a window of each channel's newest
+     * messages; private channels the caller cannot read contribute nothing.
+     */
+    private void handleAgentLastMessages(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return;
+        }
+        final var listed = services.channels().listActive();
+        if (listed.wasError()) {
+            serverError(context, "Failed to list channels");
+            return;
+        }
+        final var accessible = new ArrayList<AetherPersisted<ChannelDto>>();
+        for (final var channel : listed.response()) {
+            if (canAccessChannel(principal, channel)) {
+                accessible.add(channel);
+            }
+        }
+        final var channelIds = accessible.stream().map(channel -> channel.metadata().id()).collect(Collectors.toList());
+        final var result = services.messages().latestByAuthor(channelIds);
+        if (result.wasError()) {
+            serverError(context, "Failed to find last messages");
+            return;
+        }
+        final var slugByChannel = accessible.stream().collect(Collectors.toMap(
+                channel -> channel.metadata().id(), channel -> channel.resource().slug()));
+        final var entries = result.response().values().stream()
+            .sorted(Comparator
+                .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
+                .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id())
+                .reversed())
+            .map(message -> toApiAgentLastMessage(message, slugByChannel))
+            .collect(Collectors.toList());
+        sendJson(context, 200, entries);
+    }
+
+    private static String excerptOf(final String body) {
+        if (body == null) {
+            return "";
+        }
+        final var collapsed = body.replaceAll("\\s+", " ").trim();
+        final int limit = 200;
+        final int points = Math.min(limit, collapsed.codePointCount(0, collapsed.length()));
+        return collapsed.substring(0, collapsed.offsetByCodePoints(0, points));
+    }
 
     /**
      * Resolves the calling agent from its own credential.
@@ -1443,6 +1501,19 @@ public final class ApiRoutes {
 
     private void serverError(final HttpAdapter.RequestContext context, final String message) throws IOException {
         sendError(context, 500, "INTERNAL_ERROR", message);
+    }
+
+    private static ApiAgentLastMessageDto toApiAgentLastMessage(
+            final org.dempsay.aether.api.store.AetherPersisted<MessageDto> persisted,
+            final Map<String, String> slugByChannel) {
+        final var message = persisted.resource();
+        return new ApiAgentLastMessageDto(
+                UUID.fromString(message.authorAgentId()),
+                UUID.fromString(message.channelId()),
+                slugByChannel.get(message.channelId()),
+                UUID.fromString(persisted.metadata().id()),
+                persisted.metadata().createdAt().toString(),
+                excerptOf(message.body()));
     }
 
     static ApiAgentDto toApiAgent(final org.dempsay.aether.api.store.AetherPersisted<AgentDto> persisted) {

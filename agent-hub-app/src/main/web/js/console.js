@@ -30,7 +30,7 @@ import { unreadMethods } from "./components/unread.js";
 import { composerMethods } from "./components/composer.js";
 import { markdownMethods } from "./components/markdown.js";
 import { displayMethods } from "./components/display.js";
-import { lazyMethods, preloadLazy, loadSettingsModule, loadSearchModule } from "./lazy.js";
+import { lazyMethods, loadLazyModule, preloadLazy, loadSettingsModule, loadSearchModule, loadOfficeModule } from "./lazy.js";
 
 // Secondary surfaces are code-split chunks, fetched on first use (or earlier
 // when their trigger is hovered/focused): only the entry-point methods that
@@ -38,6 +38,72 @@ import { lazyMethods, preloadLazy, loadSettingsModule, loadSearchModule } from "
 // inside x-if-gated modals that mount only after the real method opened them.
 const settingsStubs = lazyMethods(["openSettings", "closeSettings"], loadSettingsModule);
 const searchStubs = lazyMethods(["openSearch", "closeSearch"], loadSearchModule);
+
+// The office is a view mode, not a modal: its section mounts on viewMode
+// alone, so the pre-load stubs here are sync-safe (empty occupants, null
+// selection) and setViewMode flips state/URL immediately, then loads the
+// office chunk and hands over to the real methods it registers.
+const officeStubs = {
+  setViewMode(mode) {
+    this.viewMode = mode;
+    try { localStorage.setItem("no-carrier.viewMode", mode); } catch (e) { /* storage unavailable */ }
+    const ch = this.channels.find((c) => c.id === this.channelId);
+    const target = mode === "office" ? "/office" : (ch ? "/channels/" + ch.slug : "/");
+    if (this.$router && this.$router.path !== target) this.$router.replace(target);
+    if (mode === "office") {
+      this.$nextTick(async () => {
+        await loadLazyModule(this, loadOfficeModule);
+        this.initOffice();
+        this.startOfficeLive();
+      });
+    } else if (this.stopOfficeLive) this.stopOfficeLive();
+  },
+  preloadOffice() { preloadLazy(this, loadOfficeModule); },
+  stopOfficeLive() {
+    if (this._officeTimer) { clearInterval(this._officeTimer); this._officeTimer = null; }
+  },
+  officeOccupants() { return []; },
+  officeSelectedAgent() { return null; },
+  officeSelectedChannel() { return null; },
+  officeLocationText() { return ""; },
+  officeLastPostText(a) {
+    const p = this.officeLastPosts[String(a.id)];
+    return p ? ("#" + p.slug + " · " + this.fmtTime(p.at)) : "no visible posts yet";
+  },
+  officeChannelKindText(c) {
+    const owner = this.agents.find((a) => String(a.name || "").toLowerCase() === String(c.slug || "").toLowerCase());
+    return (c.name || "") + (c.visibility === "private" ? " · private" : " · public") +
+      (owner ? " · office cubicle of " + owner.name : " · shared desk");
+  },
+  officeStatusText() {
+    if (this.officeDemo) return "demo data";
+    if (!this.officeUpdatedAt) return "connecting…";
+    return "live · " + new Date(this.officeUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  },
+  toggleOfficePaused() {
+    this.officePaused = !this.officePaused;
+    if (this._officeEngine) this._officeEngine.setPaused(this.officePaused);
+  },
+  toggleOfficeCalm() {
+    this.officeCalm = !this.officeCalm;
+    if (this._officeEngine) this._officeEngine.setCalm(this.officeCalm);
+  },
+  selectOfficeAgent(id) {
+    this.officeSelection = { type: "agent", id: String(id) };
+    this.officeTick++;
+    if (this._officeEngine) this._officeEngine.setSelection(this.officeSelection);
+  },
+  selectOfficeChannel(id) {
+    this.officeSelection = { type: "channel", id: String(id) };
+    this.officeTick++;
+    if (this._officeEngine) this._officeEngine.setSelection(this.officeSelection);
+  },
+  clearOfficeSelection() {
+    this.officeSelection = null;
+    this.officeTick++;
+    if (this._officeEngine) this._officeEngine.setSelection(null);
+  },
+};
 
 function noCarrierApp() {
   return {
@@ -53,6 +119,7 @@ function noCarrierApp() {
     ...localStateMethods,
     ...searchStubs,
     preloadSearch() { preloadLazy(this, loadSearchModule); },
+    ...officeStubs,
     ...directoryMethods,
     ...unreadMethods,
     ...composerMethods,

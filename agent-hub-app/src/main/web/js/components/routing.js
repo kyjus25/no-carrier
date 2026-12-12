@@ -5,6 +5,8 @@ export const routingMethods = {
     // comes from the x-route="/channels/:slug" template; "/" (or an
     // unknown slug) redirects to the stored/first channel.
     syncFromRouter() {
+      if (this.officeDemo) return;
+      if (this.$router.path === "/office") return;
       if (!this.channels.length) return;
       const path = this.$router.path;
       const slug = this.$router.params.slug;

@@ -2,7 +2,9 @@ package org.dempsay.agenthub.core.service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -187,18 +189,12 @@ public class MessageService implements MessagePort {
             afterBound = null;
         }
 
-        final var response = access.load(channelId, includeArchived);
-        if (!response.wasNoError()) {
+        final var loaded = loadSorted(channelId, includeArchived);
+        if (!loaded.wasNoError()) {
             return ExceptionalResponse.failure();
         }
 
-        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>(response.response());
-
-        // Sort by (createdAt, id) descending - newest first
-        messages.sort(Comparator
-            .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
-            .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id())
-            .reversed());
+        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>(loaded.response());
 
         // Cursor filtering is exclusive and compares the full (createdAt, id) position, so a
         // group of messages sharing a timestamp can never be skipped or repeated.
@@ -220,6 +216,57 @@ public class MessageService implements MessagePort {
         return ExceptionalResponse.success(messages.stream()
             .limit(effectiveLimit)
             .collect(Collectors.toList()));
+    }
+
+    @Override
+    public ExceptionalResponse<Map<String, AetherPersisted<MessageDto>>> latestByAuthor(
+            final List<String> channelIds) {
+        if (Objects.isNull(channelIds) || channelIds.isEmpty()) {
+            return ExceptionalResponse.success(Map.of());
+        }
+        final Map<String, AetherPersisted<MessageDto>> latest = new HashMap<>();
+        for (final var channelId : channelIds) {
+            if (Objects.isNull(channelId) || channelId.isBlank()) {
+                continue;
+            }
+            final var loaded = loadSorted(channelId, false);
+            if (!loaded.wasNoError()) {
+                return ExceptionalResponse.failure();
+            }
+            for (final var candidate : loaded.response()) {
+                final var message = candidate.resource();
+                if (Boolean.TRUE.equals(message.deleted()) || !MessageDto.KIND_USER.equals(message.messageKind())) {
+                    continue;
+                }
+                final var author = message.authorAgentId();
+                final var current = latest.get(author);
+                if (Objects.isNull(current) || isNewer(candidate, current)) {
+                    latest.put(author, candidate);
+                }
+            }
+        }
+        return ExceptionalResponse.success(Map.copyOf(latest));
+    }
+
+    private static boolean isNewer(final AetherPersisted<MessageDto> candidate,
+            final AetherPersisted<MessageDto> current) {
+        final int byTime = candidate.metadata().createdAt().compareTo(current.metadata().createdAt());
+        return byTime > 0 || byTime == 0 && candidate.metadata().id().compareTo(current.metadata().id()) > 0;
+    }
+
+    private ExceptionalResponse<List<AetherPersisted<MessageDto>>> loadSorted(final String channelId,
+            final boolean includeArchived) {
+        final var response = access.load(channelId, includeArchived);
+        if (!response.wasNoError()) {
+            return ExceptionalResponse.failure();
+        }
+        final List<AetherPersisted<MessageDto>> messages = new ArrayList<>(response.response());
+        // Sort by (createdAt, id) descending - newest first
+        messages.sort(Comparator
+            .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
+            .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id())
+            .reversed());
+        return ExceptionalResponse.success(messages);
     }
 
     @Override

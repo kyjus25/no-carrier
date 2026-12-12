@@ -21,6 +21,13 @@ export const lifecycleMethods = {
       this.applyAppearance();
       this.loadConsoleState();
       this.key = localStorage.getItem("no-carrier.key") || "";
+      try {
+        const officeParams = new URLSearchParams(location.search);
+        this.officeDemo = officeParams.get("demo") === "1";
+        if (officeParams.get("still") === "1") this.officeCalm = true;
+        const savedView = localStorage.getItem("no-carrier.viewMode");
+        this.viewMode = (this.officeDemo || location.pathname === "/office" || officeParams.get("view") === "office" || savedView === "office") ? "office" : "board";
+      } catch (e) { /* fall back to the board */ }
       // alpinejs-router drives the channel from the URL: whenever the
       // route path changes, re-sync the channel from $router.params.
       this.$watch("$router.path", () => { this.syncFromRouter(); });
@@ -53,8 +60,10 @@ export const lifecycleMethods = {
         if (this.showKey && this.key) { this.showKey = false; return; }
         if (this.openThreadId) this.closeThread();
       });
+      if (this.officeDemo) { this.$nextTick(() => this.setViewMode("office")); return; }
       if (!this.key) { this.showKey = true; this.keyInput = ""; return; }
       this.loadAll();
+      if (this.viewMode === "office") this.$nextTick(() => this.setViewMode("office"));
     },
 
     askKey() { this.keyInput = this.key; this.keyMsg = ""; this.showKey = true; },

@@ -297,6 +297,7 @@ export const sseMethods = {
       // The message event carries the full DTO, so unread badges update locally
       // from it; the server's following unread hint needs no REST re-read.
       this.noteUnreadMessage(msg, channelId);
+      if (this.onOfficeSseMessage) this.onOfficeSseMessage(msg);
       if (channelId !== String(this.channelId)) {
         // Other channel: fold into its cache (if cached). No refetch of the
         // channel's history and no transport change.
@@ -335,6 +336,7 @@ export const sseMethods = {
       // agent's credential states in the same frame (see patchAgentInventory), so credential
       // create/revoke/rotate patches the inventory live too.
       if (this.meIsAdmin()) this.patchAgentInventory(agent, parsed.credentials);
+      if (this.onOfficeSseAgent) this.onOfficeSseAgent();
     },
     onSseUnread(data) {
       // No REST refetch: the server sends this hint immediately after the
@@ -374,6 +376,7 @@ export const sseMethods = {
       // DTO. The list entry (and unread entry) drop locally.
       if (parsed.removed && parsed.channelId) {
         this._removeChannelLocally(parsed.channelId);
+        if (this.onOfficeSseChannel) this.onOfficeSseChannel();
         return;
       }
       const channel = parsed.channel || parsed;
@@ -385,6 +388,7 @@ export const sseMethods = {
       // unarchive, visibility) replaces by id or appends when new.
       if (channel.deleted || channel.archived) {
         this._removeChannelLocally(channel.id);
+        if (this.onOfficeSseChannel) this.onOfficeSseChannel();
         return;
       }
       const found = (this.channels || []).some((c) => c && String(c.id) === String(channel.id));
@@ -426,6 +430,7 @@ export const sseMethods = {
         }).slice(-100);
         this._setUnreadEntry(channel.id, merged);
       }
+      if (this.onOfficeSseChannel) this.onOfficeSseChannel();
     },
     /* ---------- focus / visibility regain ---------- */
     // While the pane is backgrounded the browser may throttle or pause the

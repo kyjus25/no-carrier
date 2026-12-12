@@ -43,7 +43,7 @@ export const displayMethods = {
     },
     connDotClass() {
       return this.connState === "listening" ? "bg-success"
-        : this.connState === "connecting" ? "bg-warning"
+        : (this.connState === "connecting" || this.connState === "demo") ? "bg-warning"
         : "bg-error";
     },
     statusText() {

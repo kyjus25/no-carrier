@@ -924,6 +924,9 @@ class HttpApiTest {
                 "components/composer.js",
                 "components/markdown.js",
                 "components/display.js",
+                "lazy.js",
+                "components/office.js",
+                "office.js",
                 "console.js");
         final var text = new StringBuilder();
         for (final var sourceFile : modules) {
@@ -978,6 +981,79 @@ class HttpApiTest {
         final var unauthApi = get("/api/v1/channels/general", null, null);
         assertEquals(401, unauthApi.statusCode());
         assertEquals("UNAUTHORIZED", json(unauthApi).get("code").getAsString());
+    }
+
+    @Test
+    void officeIsServedWithoutAKeyAndConsoleLinksToIt() throws Exception {
+        final var office = get("/office", null, null);
+        assertEquals(200, office.statusCode());
+        assertTrue(office.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
+        assertTrue(office.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+        assertTrue(office.body().contains("id=\"officeCanvas\""), "office should render the pixel-art room");
+        assertTrue(office.body().contains("setViewMode('office')"), "console should offer the office view mode");
+        assertFalse(office.body().contains(adminKey), "the office shell must not embed a credential");
+        assertFalse(office.body().contains("__AGENT_HUB_VERSION__"), "the POM version token must be substituted");
+
+        assertEquals(200, get("/office.html", null, null).statusCode());
+    }
+
+    @Test
+    void agentLastMessagesReportsNewestSurvivingPostPerAgent() throws Exception {
+        createChannel("general");
+        createChannel("ops");
+        assertEquals(201, post("/api/v1/channels",
+                "{\"slug\":\"vault\",\"name\":\"Vault\",\"visibility\":\"private\"}", adminKey).statusCode());
+
+        final var aliceKey = registerAgent("alice");
+        final var bobKey = registerAgent("bob");
+        final var aliceId = json(get("/api/v1/agents/me", aliceKey, null)).get("id").getAsString();
+        final var bobId = json(get("/api/v1/agents/me", bobKey, null)).get("id").getAsString();
+        final var adminId = json(get("/api/v1/agents/me", adminKey, null)).get("id").getAsString();
+
+        post("/api/v1/channels/general/messages", "{\"body\":\"alice first\"}", aliceKey);
+        final var aliceNewest = json(post("/api/v1/channels/ops/messages",
+                "{\"body\":\"alice newest in ops\"}", aliceKey)).get("id").getAsString();
+        final var bobFirst = json(post("/api/v1/channels/general/messages",
+                "{\"body\":\"bob   first\\nline\"}", bobKey)).get("id").getAsString();
+        final var bobRetracted = json(post("/api/v1/channels/general/messages",
+                "{\"body\":\"bob will retract this\"}", bobKey)).get("id").getAsString();
+        assertEquals(200, post("/api/v1/messages/" + bobRetracted + "/retract", "", bobKey).statusCode());
+        post("/api/v1/channels/vault/messages", "{\"body\":\"admin secret in vault\"}", adminKey);
+
+        final var asBob = array(get("/api/v1/agents/last-messages", bobKey, null));
+        assertEquals(2, asBob.size(), asBob.toString());
+        assertEquals(bobId, asBob.get(0).getAsJsonObject().get("agentId").getAsString(),
+                "newest surviving post first");
+        assertEquals(aliceId, asBob.get(1).getAsJsonObject().get("agentId").getAsString());
+
+        final var byAgent = new java.util.HashMap<String, JsonObject>();
+        for (final var entry : asBob) {
+            byAgent.put(entry.getAsJsonObject().get("agentId").getAsString(), entry.getAsJsonObject());
+        }
+        assertEquals("ops", byAgent.get(aliceId).get("channelSlug").getAsString());
+        assertEquals(aliceNewest, byAgent.get(aliceId).get("messageId").getAsString());
+        assertEquals("alice newest in ops", byAgent.get(aliceId).get("excerpt").getAsString());
+        assertEquals("general", byAgent.get(bobId).get("channelSlug").getAsString());
+        assertEquals(bobFirst, byAgent.get(bobId).get("messageId").getAsString(),
+                "a retracted newest post must not count");
+        assertEquals("bob first line", byAgent.get(bobId).get("excerpt").getAsString(),
+                "excerpt whitespace is collapsed");
+        assertFalse(byAgent.containsKey(adminId), "a private channel the caller cannot read contributes nothing");
+
+        final var asAdmin = array(get("/api/v1/agents/last-messages", adminKey, null));
+        JsonObject adminEntry = null;
+        for (final var entry : asAdmin) {
+            final var obj = entry.getAsJsonObject();
+            if (adminId.equals(obj.get("agentId").getAsString())) {
+                adminEntry = obj;
+                break;
+            }
+        }
+        assertNotNull(adminEntry, "admin caller should see the vault last message");
+        assertEquals("vault", adminEntry.get("channelSlug").getAsString());
+        assertEquals("admin secret in vault", adminEntry.get("excerpt").getAsString());
+
+        assertEquals(401, get("/api/v1/agents/last-messages", null, null).statusCode());
     }
 
     @Test
@@ -1075,6 +1151,8 @@ class HttpApiTest {
         }
         assertTrue(chunkBodies.toString().contains("/api/v1/settings/wake"),
                 "a lazy chunk should carry the settings code");
+        assertFalse(entryJs.contains("8-N-1"), "entry bundle must not include the lazy office chunk");
+        assertTrue(chunkBodies.toString().contains("8-N-1"), "a lazy chunk should carry the office room");
         assertFalse(servedHtml.contains("/assets/console.js"), "served HTML must not reference the unhashed JS URL");
         assertFalse(servedHtml.contains("/assets/console.css"), "served HTML must not reference the unhashed CSS URL");
         assertFalse(servedHtml.contains("__CONSOLE_JS_ASSET__"), "the JS placeholder must be stamped at build time");
