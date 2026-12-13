@@ -65,6 +65,7 @@ export const apiMethods = {
         this.agents.forEach((a) => { this.nameCache[a.id] = a.name; });
         this.channels = Array.isArray(chans) ? chans : (chans.channels || []);
         this.channelsLoading = false;
+        this.notifyOfficeState();
         // Await the initial channel load syncFromRouter kicks off (setChannel returns it), so
         // buffered events drain only after the snapshot and that first page have landed.
         await this.syncFromRouter();

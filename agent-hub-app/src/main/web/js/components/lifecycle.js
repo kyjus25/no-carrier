@@ -51,8 +51,34 @@ export const lifecycleMethods = {
         if (this.showThreadViewMenu) { this.showThreadViewMenu = false; return; }
         if (this.channelMenuSlug) { this.channelMenuSlug = null; return; }
         if (this.showKey && this.key) { this.showKey = false; return; }
+        if (this.viewMode === "office" && this.officeSelected) { this.clearOfficeSelection(); return; }
         if (this.openThreadId) this.closeThread();
       });
+      const params = new URLSearchParams(window.location.search);
+      const isDemo = params.get("demo") === "1";
+      const isStill = params.get("still") === "1";
+      const reducedMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if (isStill || reducedMotion) this.officeCalm = true;
+      if (isStill) this.officeStill = true;
+      if (isDemo) {
+        this.officeDemo = true;
+        this.showKey = false;
+        this.connState = "listening";
+        this.connText = "demo";
+        this.meLoaded = true;
+        this.meName = "operator";
+        this.meKind = "human";
+        this.channelsLoading = false;
+        this.setViewMode("office", { persist: false, syncUrl: false });
+        return;
+      }
+      const pathname = window.location.pathname || "/";
+      const isOfficePath = pathname === "/office" || pathname === "/office.html";
+      let savedMode = "board";
+      try { savedMode = localStorage.getItem("no-carrier.viewMode") || "board"; } catch (e) { /* storage unavailable */ }
+      if (isOfficePath || (pathname === "/" && savedMode === "office")) {
+        this.setViewMode("office", { persist: false, syncUrl: pathname === "/" });
+      }
       if (!this.key) { this.showKey = true; this.keyInput = ""; return; }
       this.loadAll();
     },
@@ -102,6 +128,11 @@ export const lifecycleMethods = {
       this.namePending.clear();
       this.cursor = null;
       this.cursorMsg = null;
+      if (this._officeRefreshTimer) { clearInterval(this._officeRefreshTimer); this._officeRefreshTimer = null; }
+      this._officeLastMessages = {};
+      this._officeLastMessagesLoaded = false;
+      this.officeOccupantsByChannel = {};
+      this.officeSelected = null;
       this.loadAll();
     },
 

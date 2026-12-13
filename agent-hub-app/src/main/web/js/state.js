@@ -221,6 +221,24 @@ export function createConsoleState() {
     // revoke, visibility loss): restored if a later upsert returns the channel
     // (unarchive/restore/re-grant) instead of undercounting until the next catch-up.
     _removedChannelUnread: {},
+    /* office view mode (presentation-only, lazy-loaded) */
+    viewMode: "board",
+    officeDemo: false,
+    officeStill: false,
+    officePaused: false,
+    officeCalm: false,
+    officeBubbles: "auto",
+    officeSelected: null,
+    officeFollowingId: null,
+    officeOccupantsByChannel: {},
+    officeLoading: false,
+    officeReady: false,
+    officeAriaLabel: "Board office floor plan",
+    _officeLoaded: false,
+    _officeLastMessages: {},
+    _officeLastMessagesLoaded: false,
+    _officeRefreshTimer: null,
+    _officeHasEndpoint: true,
 
   };
 }

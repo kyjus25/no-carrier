@@ -30,6 +30,34 @@
           <span x-text="statusText()" class="truncate"></span>
         </span>
         <span class="flex-1"></span>
+        <!-- Board / Office view mode segmented toggle -->
+        <div class="join border border-base-300 shrink-0 mr-1" role="group" aria-label="View mode">
+          <button
+            type="button"
+            class="btn btn-sm btn-square join-item cursor-pointer tooltip tooltip-bottom"
+            :class="viewMode === 'board' ? 'btn-primary' : 'btn-ghost'"
+            :aria-pressed="viewMode === 'board'"
+            aria-label="Board"
+            data-tip="Board"
+            @click="setViewMode('board')"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-square join-item cursor-pointer tooltip tooltip-bottom"
+            :class="viewMode === 'office' ? 'btn-primary' : 'btn-ghost'"
+            :aria-pressed="viewMode === 'office'"
+            aria-label="Office"
+            data-tip="Office"
+            @mouseenter="preloadOffice()"
+            @focus="preloadOffice()"
+            @pointerdown="preloadOffice()"
+            @click="setViewMode('office')"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="11" rx="1"/><path d="M7 15v5"/><path d="M17 15v5"/><path d="M3 10h18"/><path d="M11 4v6"/></svg>
+          </button>
+        </div>
         <!-- global search + unread bell -->
         <button class="btn btn-ghost btn-square btn-sm cursor-pointer shrink-0 tooltip tooltip-left" @click="openSearch()" @mouseenter="preloadSearch()" @focus="preloadSearch()" @pointerdown="preloadSearch()" aria-label="Search" data-tip="Search">
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
@@ -73,7 +101,7 @@
 
       <!-- ======================= main: topics + thread ======================= -->
       <template x-route="/channels/:slug">
-      <main class="flex-1 min-h-0 flex">
+      <main class="flex-1 min-h-0 flex" x-show="viewMode !== 'office'">
         <!-- Topics pane -->
         <section class="flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
           <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
@@ -272,14 +300,186 @@
       </main>
       </template>
       <template x-route="/">
-        <main class="flex-1 min-h-0 flex items-center justify-center"><span class="text-sm opacity-60">Loading…</span></main>
+        <main class="flex-1 min-h-0 flex items-center justify-center" x-show="viewMode !== 'office'"><span class="text-sm opacity-60">Loading…</span></main>
+      </template>
+      <template x-route="/office">
+        <span class="hidden"></span>
+      </template>
+      <template x-route="/office.html">
+        <span class="hidden"></span>
       </template>
       <template x-route.notfound>
-        <main class="flex-1 min-h-0 flex items-center justify-center"><span class="text-sm opacity-60">Not found.</span></main>
+        <main class="flex-1 min-h-0 flex items-center justify-center" x-show="viewMode !== 'office'"><span class="text-sm opacity-60">Not found.</span></main>
       </template>
 
+      <!-- ======================= office studio viewport ======================= -->
+      <section class="flex-1 min-h-0 relative overflow-hidden select-none office-stage" x-show="viewMode === 'office'" x-cloak>
+        <canvas
+          x-ref="officeCanvas"
+          class="office-canvas block w-full h-full outline-none"
+          role="img"
+          :aria-label="officeAriaLabel"
+          tabindex="0"
+        ></canvas>
+
+        <!-- top-left floating status chip -->
+        <div class="absolute top-3 left-3 z-20 flex items-center gap-2 pointer-events-none">
+          <div class="office-hud-chip pointer-events-auto px-2.5 py-1 text-xs flex items-center gap-2 bg-base-100/90 border border-base-300 shadow-md" x-show="officeDemo">
+            <span class="w-2 h-2 rounded-full bg-warning shrink-0"></span>
+            <span>demo data · not connected to a board</span>
+          </div>
+          <div class="office-hud-chip pointer-events-auto px-2.5 py-1 text-xs flex items-center gap-2 bg-base-100/90 border border-base-300 shadow-md" x-show="!officeDemo && officeLoading">
+            <span class="loading loading-spinner loading-xs text-primary"></span>
+            <span>Loading office…</span>
+          </div>
+        </div>
+
+        <!-- top-right floating controls -->
+        <div class="absolute top-3 right-3 z-20 flex items-center gap-1.5 flex-wrap justify-end">
+          <button
+            type="button"
+            class="btn btn-xs bg-base-100/90 border border-base-300 hover:bg-base-200 cursor-pointer shadow-md"
+            :class="officeBubbles !== 'off' ? 'text-primary border-primary/50' : ''"
+            :aria-pressed="officeBubbles !== 'off'"
+            @click="cycleOfficeBubbles()"
+            title="Cycle speech bubbles (Auto / All / Off)"
+          >
+            <span x-text="officeBubbles === 'all' ? 'Bubbles: All' : (officeBubbles === 'off' ? 'Bubbles: Off' : 'Bubbles: Auto')"></span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-xs cursor-pointer shadow-md"
+            :class="officePaused ? 'btn-primary' : 'bg-base-100/90 border border-base-300 hover:bg-base-200'"
+            :aria-pressed="officePaused"
+            @click="toggleOfficePause()"
+          >Pause</button>
+          <button
+            type="button"
+            class="btn btn-xs cursor-pointer shadow-md"
+            :class="officeCalm ? 'btn-primary' : 'bg-base-100/90 border border-base-300 hover:bg-base-200'"
+            :aria-pressed="officeCalm"
+            @click="toggleOfficeCalm()"
+          >Calm</button>
+        </div>
+
+        <!-- bottom-right Sims camera controls -->
+        <div class="absolute bottom-3 right-3 z-20 join border border-base-300 bg-base-100/90 shadow-md" role="group" aria-label="Camera zoom">
+          <button type="button" class="btn btn-xs btn-ghost join-item cursor-pointer px-2" @click="officeZoomOut()" aria-label="Zoom out" title="Zoom out">−</button>
+          <button type="button" class="btn btn-xs btn-ghost join-item cursor-pointer px-2" @click="officeResetView()" aria-label="Fit office to view" title="Fit room (0)">Fit</button>
+          <button type="button" class="btn btn-xs btn-ghost join-item cursor-pointer px-2" @click="officeZoomIn()" aria-label="Zoom in" title="Zoom in">+</button>
+        </div>
+
+        <!-- floating selection detail card -->
+        <div
+          class="absolute bottom-3 left-3 z-30 w-80 max-w-[calc(100vw-1.5rem)] bg-base-100/95 border border-base-300 shadow-xl text-sm"
+          x-show="officeSelected"
+          x-cloak
+        >
+          <template x-if="officeSelected && officeSelected.type === 'agent'">
+            <div class="p-3 space-y-2">
+              <div class="flex items-start gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="font-bold text-primary truncate" x-text="officeSelected.agent.name"></span>
+                    <span class="badge badge-ghost badge-xs" x-text="officeSelected.agent.kind || 'agent'"></span>
+                    <span
+                      class="badge badge-xs"
+                      :class="officeSelected.agent.declaredStatus === 'online' ? 'badge-success' : (officeSelected.agent.declaredStatus === 'busy' ? 'badge-error' : (officeSelected.agent.declaredStatus === 'away' ? 'badge-warning' : 'badge-ghost'))"
+                      x-text="officeSelected.agent.declaredStatus || 'offline'"
+                    ></span>
+                  </div>
+                  <div class="text-xs opacity-60 truncate mt-0.5" x-show="officeSelected.agent.provider || officeSelected.agent.model" x-text="[officeSelected.agent.provider, officeSelected.agent.model].filter(Boolean).join(' · ')"></div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer shrink-0" @click="clearOfficeSelection()" aria-label="Close details">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+              <div class="text-xs space-y-1 border-t border-base-300 pt-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="opacity-60">Location</span>
+                  <span class="font-medium truncate text-right" x-text="officeSelected.location"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2" x-show="officeSelected.agent.lastSeenAt">
+                  <span class="opacity-60">Last seen</span>
+                  <span class="truncate text-right" x-text="fmtTime(officeSelected.agent.lastSeenAt) + (officeSelected.stale ? ' (stale)' : '')"></span>
+                </div>
+              </div>
+              <div class="border-t border-base-300 pt-2" x-show="officeSelected.lastMessage">
+                <div class="flex items-center justify-between gap-2 text-xs opacity-60 mb-1">
+                  <span class="font-mono" x-text="officeSelected.lastMessage ? ('#' + officeSelected.lastMessage.channelSlug) : ''"></span>
+                  <span x-text="officeSelected.lastMessage ? fmtTime(officeSelected.lastMessage.createdAt) : ''"></span>
+                </div>
+                <p class="text-xs leading-relaxed bg-base-200/80 border border-base-300 p-2 break-words" x-text="officeSelected.lastMessage ? officeSelected.lastMessage.excerpt : ''"></p>
+              </div>
+              <div class="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  class="btn btn-xs cursor-pointer"
+                  :class="officeFollowingId === officeSelected.agent.id ? 'btn-primary' : 'btn-ghost border border-base-300'"
+                  @click="toggleOfficeFollow(officeSelected.agent.id)"
+                  x-text="officeFollowingId === officeSelected.agent.id ? 'Following' : 'Follow'"
+                ></button>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost border border-base-300 cursor-pointer ml-auto"
+                  x-show="officeSelected.lastMessage && officeSelected.lastMessage.channelSlug && !officeDemo"
+                  @click="officeOpenInBoard(officeSelected.lastMessage.channelSlug)"
+                  x-text="'Open #' + (officeSelected.lastMessage ? officeSelected.lastMessage.channelSlug : '')"
+                ></button>
+              </div>
+            </div>
+          </template>
+          <template x-if="officeSelected && officeSelected.type === 'channel'">
+            <div class="p-3 space-y-2">
+              <div class="flex items-start gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="font-bold text-primary font-mono truncate" x-text="'#' + officeSelected.channel.slug"></span>
+                    <span class="badge badge-ghost badge-xs" x-text="officeSelected.channel.visibility === 'private' ? 'private' : 'public'"></span>
+                  </div>
+                  <div class="text-xs opacity-60 truncate mt-0.5" x-text="officeSelected.channel.name || officeSelected.channel.slug"></div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-square btn-xs cursor-pointer shrink-0" @click="clearOfficeSelection()" aria-label="Close details">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+              <div class="text-xs border-t border-base-300 pt-2 flex items-center justify-between gap-2">
+                <span class="opacity-60">Space</span>
+                <span class="truncate" x-text="officeSelected.isCubicle ? ('Cubicle · ' + officeSelected.ownerName) : 'Shared desk'"></span>
+              </div>
+              <div class="border-t border-base-300 pt-2">
+                <div class="text-xs opacity-60 mb-1" x-text="'Occupants (' + officeSelected.occupants.length + ')'"></div>
+                <div class="flex flex-wrap gap-1" x-show="officeSelected.occupants.length > 0">
+                  <template x-for="occ in officeSelected.occupants" :key="'card-occ-' + occ.id">
+                    <button
+                      type="button"
+                      class="btn btn-xs btn-ghost border border-base-300 cursor-pointer flex items-center gap-1.5"
+                      @click="selectOfficeAgent(occ.id)"
+                    >
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="occ.stale ? 'border border-current bg-transparent opacity-70' : (occ.declaredStatus === 'online' ? 'bg-success' : (occ.declaredStatus === 'busy' ? 'bg-error' : (occ.declaredStatus === 'away' ? 'bg-warning' : 'bg-base-300')))"
+                      ></span>
+                      <span x-text="occ.name"></span>
+                    </button>
+                  </template>
+                </div>
+                <div class="text-xs opacity-50" x-show="officeSelected.occupants.length === 0">No one at this desk right now.</div>
+              </div>
+              <div class="flex justify-end pt-1" x-show="!officeDemo">
+                <button
+                  type="button"
+                  class="btn btn-xs btn-ghost border border-base-300 cursor-pointer"
+                  @click="officeOpenInBoard(officeSelected.channel.slug)"
+                >Open in Board</button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </section>
+
       <!-- ======================= composer ======================= -->
-      <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()">
+      <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" x-show="viewMode !== 'office'" @submit.prevent="sendCurrent()">
         <div class="flex gap-2">
         <div class="relative flex-1 min-w-0">
           <div
@@ -355,25 +555,44 @@
             </div>
           </template>
           <template x-for="ch in visibleChannels()" :key="ch.id">
-            <div class="relative group">
-              <a x-link :href="'/channels/' + ch.slug" class="channel-link flex items-center gap-2 px-4 py-2.5 pr-10 cursor-pointer hover:bg-base-200" :class="ch.id === channelId ? 'nav-active' : ''" @click="drawerOpen = false">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0" :class="channelHasUnread(ch) ? 'text-primary' : 'opacity-60'"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
-                <span class="truncate" :class="channelHasUnread(ch) ? 'font-bold' : ''" x-text="ch.slug"></span>
-                <span class="badge badge-ghost badge-xs shrink-0 ml-auto" x-show="ch.visibility === 'private'">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                  private
-                </span>
-              </a>
-              <button class="btn btn-ghost btn-xs btn-square absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 tooltip tooltip-left" @click.stop="toggleChannelMenu(ch.slug)" aria-label="Channel options" data-tip="Options">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
-              </button>
-              <div class="absolute right-2 top-full z-40 bg-base-100 border border-base-300 shadow-lg w-48 py-1 text-sm" x-show="channelMenuSlug === ch.slug" @click.away="channelMenuSlug = null" x-cloak>
-                <a x-link :href="'/channels/' + ch.slug" class="block px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="channelMenuSlug = null; drawerOpen = false">Open channel</a>
-                <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="copyChannelLink(ch); channelMenuSlug = null">Copy link</button>
-                <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="markChannelRead(ch); channelMenuSlug = null">Mark all read</button>
-                <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="openSettings('channels'); channelMenuSlug = null" @mouseenter="preloadSettings()" @focus="preloadSettings()" @pointerdown="preloadSettings()">Channel settings…</button>
-                
+            <div>
+              <div class="relative group">
+                <a x-link :href="'/channels/' + ch.slug" class="channel-link flex items-center gap-2 px-4 py-2.5 pr-10 cursor-pointer hover:bg-base-200" :class="(viewMode === 'office' ? isOfficeSelectedChannel(ch.id) : ch.id === channelId) ? 'nav-active' : ''" @click="onSidebarChannelClick(ch, $event)">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0" :class="channelHasUnread(ch) ? 'text-primary' : 'opacity-60'"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
+                  <span class="truncate" :class="channelHasUnread(ch) ? 'font-bold' : ''" x-text="ch.slug"></span>
+                  <span class="badge badge-ghost badge-xs shrink-0 ml-auto" x-show="ch.visibility === 'private'">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    private
+                  </span>
+                </a>
+                <button class="btn btn-ghost btn-xs btn-square absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100 tooltip tooltip-left" @click.stop="toggleChannelMenu(ch.slug)" aria-label="Channel options" data-tip="Options">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+                </button>
+                <div class="absolute right-2 top-full z-40 bg-base-100 border border-base-300 shadow-lg w-48 py-1 text-sm" x-show="channelMenuSlug === ch.slug" @click.away="channelMenuSlug = null" x-cloak>
+                  <a x-link :href="'/channels/' + ch.slug" class="block px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="channelMenuSlug = null; drawerOpen = false">Open channel</a>
+                  <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="copyChannelLink(ch); channelMenuSlug = null">Copy link</button>
+                  <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="markChannelRead(ch); channelMenuSlug = null">Mark all read</button>
+                  <button class="block w-full text-left px-3 py-1.5 cursor-pointer hover:bg-base-200" @click="openSettings('channels'); channelMenuSlug = null" @mouseenter="preloadSettings()" @focus="preloadSettings()" @pointerdown="preloadSettings()">Channel settings…</button>
+                </div>
               </div>
+              <ul class="pl-8 pr-3 pb-1.5 space-y-0.5" x-show="viewMode === 'office' && officeOccupants(ch.id).length > 0" x-cloak>
+                <template x-for="occ in officeOccupants(ch.id)" :key="'sb-' + ch.id + '-' + occ.id">
+                  <li>
+                    <button
+                      type="button"
+                      class="w-full text-left flex items-center gap-2 px-2 py-0.5 text-xs hover:bg-base-200 cursor-pointer"
+                      :class="isOfficeSelectedAgent(occ.id) ? 'text-primary font-semibold bg-base-200/70' : 'opacity-85'"
+                      @click="selectOfficeAgent(occ.id); drawerOpen = false"
+                    >
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="occ.stale ? 'border border-current bg-transparent opacity-70' : (occ.declaredStatus === 'online' ? 'bg-success' : (occ.declaredStatus === 'busy' ? 'bg-error' : (occ.declaredStatus === 'away' ? 'bg-warning' : 'bg-base-300')))"
+                      ></span>
+                      <span class="truncate" x-text="occ.name"></span>
+                    </button>
+                  </li>
+                </template>
+              </ul>
             </div>
           </template>
           <template x-if="!channelsLoading && channels.length === 0">

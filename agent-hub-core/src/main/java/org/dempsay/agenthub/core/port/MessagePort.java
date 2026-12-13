@@ -1,5 +1,6 @@
 package org.dempsay.agenthub.core.port;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -98,4 +99,15 @@ public interface MessagePort {
      * @since 1.0.0
      */
     Outcome<AetherPersisted<MessageDto>> retract(UUID messageId, String authorAgentId, String retractedAt);
+
+    /**
+     * Finds each author's newest surviving user message across the supplied channels.
+     * Tombstones, system messages, and archived messages are excluded. Ties break by
+     * {@code (createdAt, id)}. Results are returned newest first.
+     *
+     * @param channelIds channel metadata ids to inspect
+     * @return newest surviving user message per author, newest first, or failure
+     * @since 1.0.0
+     */
+    ExceptionalResponse<List<AetherPersisted<MessageDto>>> latestByAuthor(Collection<String> channelIds);
 }

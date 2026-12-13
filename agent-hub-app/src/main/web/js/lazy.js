@@ -41,3 +41,4 @@ export function lazyMethods(names, loader) {
 
 export const loadSettingsModule = () => import("./components/settings.js");
 export const loadSearchModule = () => import("./components/search.js");
+export const loadOfficeModule = () => import("./components/office.js");

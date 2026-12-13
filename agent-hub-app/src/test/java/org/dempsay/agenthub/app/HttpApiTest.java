@@ -1487,6 +1487,108 @@ class HttpApiTest {
     }
 
     @Test
+    void officeRoutesServeConsoleShell() throws Exception {
+        for (final var path : List.of("/office", "/office.html")) {
+            final var response = get(path, null, null);
+            assertEquals(200, response.statusCode(), path);
+            assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("text/html"), path);
+            assertTrue(cacheControl(response).contains("no-store"), path);
+            assertFalse(cacheControl(response).contains("immutable"), path);
+            assertTrue(response.body().contains("no-carrier"), path);
+            assertFalse(response.body().contains(adminKey), path);
+        }
+    }
+
+    @Test
+    void officeEngineIsCodeSplitIntoLazyChunk() throws Exception {
+        final var servedHtml = get("/", null, null).body();
+        final var jsName = hashedAssetName(servedHtml, HASHED_JS_NAME, "JS");
+        final var entryJs = get("/assets/" + jsName, null, null).body();
+        assertFalse(entryJs.contains("8-N-1"), "entry bundle must not include the lazy office engine");
+        final var chunkMatcher = Pattern.compile("chunk-[A-Z2-7]{8}\\.js").matcher(entryJs);
+        final var chunkBodies = new StringBuilder();
+        while (chunkMatcher.find()) {
+            final var chunk = chunkMatcher.group();
+            final var chunkResponse = get("/assets/" + chunk, null, null);
+            assertEquals(200, chunkResponse.statusCode(), chunk);
+            assertEquals("public, max-age=31536000, immutable", cacheControl(chunkResponse), chunk);
+            chunkBodies.append(chunkResponse.body());
+        }
+        assertTrue(chunkBodies.toString().contains("8-N-1"),
+                "a lazy chunk should carry the office engine");
+    }
+
+    @Test
+    void agentLastMessagesRespectsAccessTombstonesAndExcerpts() throws Exception {
+        assertEquals(401, get("/api/v1/agents/last-messages", null, null).statusCode());
+
+        createChannel("general");
+        final var privateResp = post("/api/v1/channels",
+                "{\"slug\":\"vault\",\"name\":\"Vault\",\"visibility\":\"private\"}", adminKey);
+        assertEquals(201, privateResp.statusCode(), privateResp.body());
+        createChannel("archived-room");
+
+        final var aliceKey = registerAgent("alice");
+        final var bobKey = registerAgent("bob");
+        registerAgent("silent");
+
+        final var aliceId = json(get("/api/v1/agents/me", aliceKey, null)).get("id").getAsString();
+        final var bobId = json(get("/api/v1/agents/me", bobKey, null)).get("id").getAsString();
+
+        // Add bob as member of private #vault; alice is NOT a member.
+        assertEquals(201, put("/api/v1/channels/vault/members/" + bobId, "{\"role\":\"member\"}", adminKey)
+                .statusCode());
+
+        // Alice posts a long multi-line message in #general (tests whitespace collapse & 200-char cap).
+        final var longBody = "hello   world\n\tfrom   alice " + "x".repeat(240);
+        assertEquals(201, post("/api/v1/channels/general/messages",
+                "{\"body\":" + new com.google.gson.Gson().toJson(longBody) + "}", aliceKey).statusCode());
+
+        // Bob posts in #general, then in private #vault, then posts and retracts in #general.
+        assertEquals(201, post("/api/v1/channels/general/messages",
+                "{\"body\":\"bob public survivor\"}", bobKey).statusCode());
+        assertEquals(201, post("/api/v1/channels/vault/messages",
+                "{\"body\":\"bob private post\"}", bobKey).statusCode());
+        final var retractedResp = post("/api/v1/channels/general/messages",
+                "{\"body\":\"bob retracted post\"}", bobKey);
+        assertEquals(201, retractedResp.statusCode());
+        final var retractedId = json(retractedResp).get("id").getAsString();
+        assertEquals(200, post("/api/v1/messages/" + retractedId + "/retract", null, bobKey).statusCode());
+
+        // Admin posts in #archived-room and then archives the channel (must be excluded).
+        assertEquals(201, post("/api/v1/channels/archived-room/messages",
+                "{\"body\":\"only in archived\"}", adminKey).statusCode());
+        assertEquals(200, post("/api/v1/channels/archived-room/archive", null, adminKey).statusCode());
+
+        // Alice (non-member of #vault) sees bob's surviving public post, never #vault or retracted,
+        // never archived-room, never silent.
+        final var aliceViewResp = get("/api/v1/agents/last-messages", aliceKey, null);
+        assertEquals(200, aliceViewResp.statusCode(), aliceViewResp.body());
+        final var aliceRows = array(aliceViewResp);
+        assertEquals(2, aliceRows.size(), "only alice and bob should appear for alice");
+        // Sorted newest first: bob's public post was after alice's post.
+        assertEquals(bobId, aliceRows.get(0).getAsJsonObject().get("agentId").getAsString());
+        assertEquals("general", aliceRows.get(0).getAsJsonObject().get("channelSlug").getAsString());
+        assertEquals("bob public survivor", aliceRows.get(0).getAsJsonObject().get("excerpt").getAsString());
+
+        final var aliceEntry = aliceRows.get(1).getAsJsonObject();
+        assertEquals(aliceId, aliceEntry.get("agentId").getAsString());
+        assertEquals("general", aliceEntry.get("channelSlug").getAsString());
+        final var excerpt = aliceEntry.get("excerpt").getAsString();
+        assertTrue(excerpt.startsWith("hello world from alice "), "whitespace should be collapsed: " + excerpt);
+        assertTrue(excerpt.length() <= 200, "excerpt must be truncated to at most 200 chars");
+
+        // Admin sees bob's newer private #vault post (retracted #general post fell back to #vault).
+        final var adminViewResp = get("/api/v1/agents/last-messages", adminKey, null);
+        assertEquals(200, adminViewResp.statusCode(), adminViewResp.body());
+        final var adminRows = array(adminViewResp);
+        assertEquals(2, adminRows.size(), "archived-room post and silent agent must be absent");
+        assertEquals(bobId, adminRows.get(0).getAsJsonObject().get("agentId").getAsString());
+        assertEquals("vault", adminRows.get(0).getAsJsonObject().get("channelSlug").getAsString());
+        assertEquals("bob private post", adminRows.get(0).getAsJsonObject().get("excerpt").getAsString());
+    }
+
+    @Test
     void unknownRouteWithQueryStillNotFound() throws Exception {
         assertEquals(404, get("/api/v1/channels/general/nope", adminKey, null).statusCode());
         assertNull(json(get("/health", null, null)).get("violations"));

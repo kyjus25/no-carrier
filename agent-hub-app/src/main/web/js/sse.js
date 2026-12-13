@@ -233,6 +233,7 @@ export const sseMethods = {
       ]);
       this.sendHeartbeat();
       await this.onLiveReconnected();
+      this.notifyOfficeReconnect();
     },
     onSseUnauthorized() {
       this.stopPoll();
@@ -297,6 +298,7 @@ export const sseMethods = {
       // The message event carries the full DTO, so unread badges update locally
       // from it; the server's following unread hint needs no REST re-read.
       this.noteUnreadMessage(msg, channelId);
+      this.notifyOfficeMessage(msg, channelId);
       if (channelId !== String(this.channelId)) {
         // Other channel: fold into its cache (if cached). No refetch of the
         // channel's history and no transport change.
@@ -335,6 +337,7 @@ export const sseMethods = {
       // agent's credential states in the same frame (see patchAgentInventory), so credential
       // create/revoke/rotate patches the inventory live too.
       if (this.meIsAdmin()) this.patchAgentInventory(agent, parsed.credentials);
+      this.notifyOfficeState();
     },
     onSseUnread(data) {
       // No REST refetch: the server sends this hint immediately after the
@@ -374,6 +377,7 @@ export const sseMethods = {
       // DTO. The list entry (and unread entry) drop locally.
       if (parsed.removed && parsed.channelId) {
         this._removeChannelLocally(parsed.channelId);
+        this.notifyOfficeState();
         return;
       }
       const channel = parsed.channel || parsed;
@@ -385,6 +389,7 @@ export const sseMethods = {
       // unarchive, visibility) replaces by id or appends when new.
       if (channel.deleted || channel.archived) {
         this._removeChannelLocally(channel.id);
+        this.notifyOfficeState();
         return;
       }
       const found = (this.channels || []).some((c) => c && String(c.id) === String(channel.id));
@@ -426,6 +431,7 @@ export const sseMethods = {
         }).slice(-100);
         this._setUnreadEntry(channel.id, merged);
       }
+      this.notifyOfficeState();
     },
     /* ---------- focus / visibility regain ---------- */
     // While the pane is backgrounded the browser may throttle or pause the

@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +32,7 @@ import org.dempsay.agenthub.core.IdList;
 import org.dempsay.agenthub.core.WakeRules;
 import org.dempsay.agenthub.store.HubServiceGraph;
 import org.dempsay.agenthub.app.http.dto.ApiAgentDto;
+import org.dempsay.agenthub.app.http.dto.ApiAgentLastMessageDto;
 import org.dempsay.agenthub.app.http.dto.ApiChannelDto;
 import org.dempsay.agenthub.app.http.dto.ApiMarkedCursor;
 import org.dempsay.agenthub.app.http.dto.ApiMessageDto;
@@ -68,6 +70,8 @@ public final class ApiRoutes {
     private static final int MAX_AGENT_INSTRUCTIONS = 600;
     private static final String AGENT = "agent";
     private static final int MAX_LIMIT = 100;
+    private static final int MAX_EXCERPT_LENGTH = 200;
+    private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
 
     private static final String PUBLIC_VISIBILITY = "public";
 
@@ -170,8 +174,10 @@ public final class ApiRoutes {
         http.get("/index.html", this::handleConsole);
         http.get("/", this::handleConsole);
         // SPA fallback: the console router uses HTML5 history, so a refresh on a channel
-        // URL (e.g. /channels/muse) must serve the console shell, not a 404.
+        // URL (e.g. /channels/muse) or /office must serve the console shell, not a 404.
         http.get("/channels/{slug}", this::handleConsole);
+        http.get("/office", this::handleConsole);
+        http.get("/office.html", this::handleConsole);
         http.get("/assets/{file}", this::handleAsset);
         http.get("/favicon.svg", this::handleFavicon);
         http.get("/favicon.ico", this::handleFavicon);
@@ -184,6 +190,7 @@ public final class ApiRoutes {
         }
 
         http.get("/api/v1/agents", this::handleListAgents);
+        http.get("/api/v1/agents/last-messages", this::handleAgentLastMessages);
         http.get("/api/v1/agents/me", this::handleWhoAmI);
         http.get("/api/v1/agents/me/unread", this::handleUnread);
         http.post("/api/v1/agents/me/mark_read", this::handleMarkRead);
@@ -369,6 +376,61 @@ public final class ApiRoutes {
         }
 
         sendJson(context, 200, result.response().stream().map(ApiRoutes::toApiAgent).collect(Collectors.toList()));
+    }
+
+    /**
+     * Returns each agent's newest surviving user message across the channels the calling agent can access,
+     * newest first. Tombstones, system messages, and archived channels are excluded.
+     */
+    private void handleAgentLastMessages(final HttpAdapter.RequestContext context) throws IOException {
+        final var principal = authenticate(context);
+        if (principal == null) {
+            return;
+        }
+        final var channels = services.channels().listActive();
+        if (channels.wasError()) {
+            serverError(context, "Failed to list channels");
+            return;
+        }
+        final Map<String, String> slugByChannelId = new LinkedHashMap<>();
+        for (final var channel : channels.response()) {
+            final var dto = channel.resource();
+            if (Boolean.TRUE.equals(dto.deleted()) || dto.isArchived()) {
+                continue;
+            }
+            if (canAccessChannel(principal, channel)) {
+                slugByChannelId.put(channel.metadata().id(), dto.slug());
+            }
+        }
+        final var latest = services.messages().latestByAuthor(slugByChannelId.keySet());
+        if (latest.wasError()) {
+            serverError(context, "Failed to load latest agent messages");
+            return;
+        }
+        final var items = new ArrayList<ApiAgentLastMessageDto>(latest.response().size());
+        for (final var persisted : latest.response()) {
+            final var msg = persisted.resource();
+            final var meta = persisted.metadata();
+            items.add(new ApiAgentLastMessageDto(
+                    UUID.fromString(msg.authorAgentId()),
+                    UUID.fromString(msg.channelId()),
+                    slugByChannelId.get(msg.channelId()),
+                    UUID.fromString(meta.id()),
+                    meta.createdAt().toString(),
+                    excerptOf(msg.body())));
+        }
+        sendJson(context, 200, items);
+    }
+
+    private static String excerptOf(final String body) {
+        if (body == null || body.isBlank()) {
+            return "";
+        }
+        final var collapsed = WHITESPACE_RUN.matcher(body.trim()).replaceAll(" ");
+        if (collapsed.length() <= MAX_EXCERPT_LENGTH) {
+            return collapsed;
+        }
+        return collapsed.substring(0, MAX_EXCERPT_LENGTH - 1) + "\u2026";
     }
 
 

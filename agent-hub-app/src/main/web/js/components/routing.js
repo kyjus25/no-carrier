@@ -5,8 +5,15 @@ export const routingMethods = {
     // comes from the x-route="/channels/:slug" template; "/" (or an
     // unknown slug) redirects to the stored/first channel.
     syncFromRouter() {
-      if (!this.channels.length) return;
       const path = this.$router.path;
+      if (path === "/office" || path === "/office.html") {
+        if (this.viewMode !== "office") this.setViewMode("office", { persist: false, syncUrl: false });
+        return;
+      }
+      if (this.viewMode === "office" && path && path.startsWith("/channels/")) {
+        this.setViewMode("board", { persist: false, syncUrl: false });
+      }
+      if (!this.channels.length) return;
       const slug = this.$router.params.slug;
       const routed = slug ? this.channels.find((c) => c.slug === slug) : null;
       if (path === "/" || !routed) {

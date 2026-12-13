@@ -1,8 +1,12 @@
 package org.dempsay.agenthub.core.service;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -220,6 +224,52 @@ public class MessageService implements MessagePort {
         return ExceptionalResponse.success(messages.stream()
             .limit(effectiveLimit)
             .collect(Collectors.toList()));
+    }
+
+    @Override
+    public ExceptionalResponse<List<AetherPersisted<MessageDto>>> latestByAuthor(final Collection<String> channelIds) {
+        if (Objects.isNull(channelIds) || channelIds.isEmpty()) {
+            return ExceptionalResponse.success(List.of());
+        }
+        final var uniqueChannels = new LinkedHashSet<String>();
+        for (final var channelId : channelIds) {
+            if (Objects.nonNull(channelId) && !channelId.isBlank()) {
+                uniqueChannels.add(channelId);
+            }
+        }
+        if (uniqueChannels.isEmpty()) {
+            return ExceptionalResponse.success(List.of());
+        }
+
+        final Comparator<AetherPersisted<MessageDto>> byPosition = Comparator
+                .comparing((AetherPersisted<MessageDto> m) -> m.metadata().createdAt())
+                .thenComparing((AetherPersisted<MessageDto> m) -> m.metadata().id());
+        final Map<String, AetherPersisted<MessageDto>> newestByAuthor = new HashMap<>();
+
+        for (final var channelId : uniqueChannels) {
+            final var loaded = access.load(channelId, false);
+            if (!loaded.wasNoError()) {
+                return ExceptionalResponse.failure();
+            }
+            for (final var persisted : loaded.response()) {
+                final var dto = persisted.resource();
+                if (Boolean.TRUE.equals(dto.deleted()) || dto.isSummary() || dto.isArchived()) {
+                    continue;
+                }
+                final var author = dto.authorAgentId();
+                if (Objects.isNull(author) || author.isBlank()) {
+                    continue;
+                }
+                final var existing = newestByAuthor.get(author);
+                if (existing == null || byPosition.compare(persisted, existing) > 0) {
+                    newestByAuthor.put(author, persisted);
+                }
+            }
+        }
+
+        final var result = new ArrayList<>(newestByAuthor.values());
+        result.sort(byPosition.reversed());
+        return ExceptionalResponse.success(List.copyOf(result));
     }
 
     @Override

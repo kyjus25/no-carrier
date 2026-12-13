@@ -181,6 +181,7 @@ export const displayMethods = {
       document.body.classList.toggle("nc-compact", density === "compact" || density === "dense");
       document.body.classList.toggle("nc-dense", density === "dense");
       try { localStorage.setItem("no-carrier.appearance", JSON.stringify(this.appearance)); } catch (e) { /* storage unavailable */ }
+      if (this.notifyOfficeState) this.notifyOfficeState();
     },
 
     /* settings: agents (real directory, create + capabilities) */

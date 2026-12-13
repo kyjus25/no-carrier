@@ -202,3 +202,8 @@
   .nc-compact .skeleton-channels { padding-top: 0.375rem; padding-bottom: 0.375rem; }
   .nc-dense .skeleton-channels { padding-top: 0.25rem; padding-bottom: 0.25rem; }
   .nc-dense .skeleton-channel-bar { height: 1.5rem; }
+  /* Office studio stage */
+  .office-stage { background: #0c0d0c; touch-action: none; }
+  [data-theme="no-carrier-light"] .office-stage { background: #dfd8c6; }
+  .office-canvas { cursor: grab; touch-action: none; }
+  .office-canvas:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
