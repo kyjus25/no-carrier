@@ -98,4 +98,44 @@ public interface MessagePort {
      * @since 1.0.0
      */
     Outcome<AetherPersisted<MessageDto>> retract(UUID messageId, String authorAgentId, String retractedAt);
+
+    /**
+     * Updates a thread root's headline, state, and waiting-on identity. Any agent the HTTP layer already
+     * authorized to post may call this; authorship is not required, so an author can fix a missing
+     * headline and anyone with write access can move a thread to {@code waiting}.
+     *
+     * <p>Each argument is tri-state: null leaves the stored field unchanged, a blank value clears it to
+     * null (a cleared state reads back as {@code open}), and any other value replaces it after validation.
+     * The write bumps the root's {@code updatedAt}, so catch-up ordering reflects state changes. No wake
+     * notification is emitted: this edits metadata, it is not a new message.
+     *
+     * @param messageId thread root metadata id
+     * @param threadState replacement state, blank to clear, or null to keep; must be {@code open},
+     *     {@code waiting}, {@code decided}, or {@code done} when set
+     * @param waitingOn replacement waiting-on identity, blank to clear, or null to keep; at most 64
+     *     characters, single line, not blank when set
+     * @param headline replacement headline, blank to clear, or null to keep; at most 160 characters,
+     *     single line when set
+     * @return the updated root, {@code NOT_FOUND} when it does not exist, {@code CONFLICT} when the target
+     *     is not a live thread root (a reply, a summary, or a tombstone), {@code VALIDATION} for a bad
+     *     value, or {@code INTERNAL}
+     * @since 1.1.0
+     */
+    Outcome<AetherPersisted<MessageDto>> updateThreadState(UUID messageId, String threadState, String waitingOn,
+            String headline);
+
+    /**
+     * Lists thread roots for catch-up: top-level user messages only (no replies, no channel summaries),
+     * excluding tombstones and archived rows. Ordered by {@code updatedAt} descending, then id descending,
+     * so a state change surfaces the thread; ordering reflects the root's own writes, not its replies.
+     *
+     * @param threadState when non-blank, keep only roots whose effective state equals it; an unknown value
+     *     fails the call
+     * @param waitingOn when non-blank, keep only roots stored with exactly this identity
+     * @param limit max roots; non-positive means 50, above 100 means 100
+     * @return matching roots, or failure for an unknown state or a store error
+     * @since 1.1.0
+     */
+    ExceptionalResponse<List<AetherPersisted<MessageDto>>> listThreadRoots(String threadState, String waitingOn,
+            int limit);
 }

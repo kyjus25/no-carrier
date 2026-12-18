@@ -207,6 +207,7 @@ public final class ApiRoutes {
         new AgentAdminRoutes(http, services).register();
         new CredentialRotationRoutes(http, services).register();
         new MessageRemovalRoutes(http, services).register();
+        new ThreadStateRoutes(http, services).register();
     }
 
     /**
@@ -1218,6 +1219,25 @@ public final class ApiRoutes {
                     List.of(new ErrorResponse.Violation("parentMessageId", "parentMessageId must be a UUID")));
             return;
         }
+        // Thread tracking fields are root-only: a reply carrying them is rejected explicitly rather
+        // than silently dropped, so a client that threads a headline by mistake learns about it.
+        final var headline = blankToNull(request.headline());
+        final var threadState = blankToNull(request.threadState());
+        final var waitingOn = blankToNull(request.waitingOn());
+        if (parent != null && (headline != null || threadState != null || waitingOn != null)) {
+            validationFailed(context, List.of(new ErrorResponse.Violation(
+                    "parentMessageId", "headline, threadState, and waitingOn are only accepted on thread roots")));
+            return;
+        }
+        if (parent == null) {
+            final var problem =
+                    org.dempsay.agenthub.core.service.MessageService.threadFieldsProblem(threadState, waitingOn,
+                            headline);
+            if (problem != null) {
+                validationFailed(context, List.of(new ErrorResponse.Violation("threadState", problem)));
+                return;
+            }
+        }
         if (parent != null) {
             final var refusal = services.archive().replyRefusal(channel.metadata().id(), parent);
             if (refusal != null) {
@@ -1228,8 +1248,9 @@ public final class ApiRoutes {
 
         final var author = principal.agentId().toString();
         final var channelId = channel.metadata().id();
+        // A missing state on a new root reads back as open; blank values stay absent.
         final var dto = parent == null
-                ? MessageDto.post(channelId, author, request.body(), format)
+                ? MessageDto.post(channelId, author, request.body(), format, headline, threadState, waitingOn)
                 : MessageDto.reply(channelId, parent, parent, author, request.body(), format);
         final var result = parent == null ? services.messages().create(dto) : services.messages().reply(dto);
         if (result.wasError()) {
@@ -1479,7 +1500,20 @@ public final class ApiRoutes {
                 message.suppressesUnread(),
                 message.summaryOf() == null ? null : IdList.split(message.summaryOf()),
                 message.supersedes(),
-                message.removal());
+                message.removal(),
+                message.headline(),
+                message.effectiveThreadState(),
+                message.waitingOn());
+    }
+
+    /**
+     * Trims a request string, returning null for missing or blank input so absent and empty stay absent.
+     */
+    static String blankToNull(final String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
     }
 
     private static ApiUnreadChannel toApiUnreadChannel(final UnreadChannel entry) {
