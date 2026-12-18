@@ -238,7 +238,10 @@
           <span x-text="statusText()" class="truncate"></span>
         </span>
         <span class="flex-1"></span>
-        <!-- global search + unread bell -->
+        <!-- global search + catch-up + unread bell -->
+        <button class="btn btn-ghost btn-square btn-sm cursor-pointer shrink-0 tooltip tooltip-left" @click="openCatchUp()" aria-label="Catch up on threads" data-tip="Catch-up">
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+        </button>
         <button class="btn btn-ghost btn-square btn-sm cursor-pointer shrink-0 tooltip tooltip-left" @click="openSearch()" aria-label="Search" data-tip="Search">
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
         </button>
@@ -361,8 +364,11 @@
                           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
                         </button>
                       </span>
+                      <span class="topic-headline block text-sm font-bold mt-0.5 truncate" x-show="topic.headline && topic.headline.trim()" x-text="topic.headline"></span>
                       <span class="topic-body block text-sm mt-0.5 clamp-2" :class="topic.deleted ? 'opacity-50 italic' : (topicHasUnread(topic) ? 'font-bold' : '')" x-html="displayBody(topic)"></span>
                       <span class="topic-meta flex items-center gap-1.5 text-xs opacity-60 mt-1 flex-wrap">
+                        <span class="badge badge-xs" :class="stateBadgeClass(threadStateOf(topic))" x-text="threadStateOf(topic)"></span>
+                        <span class="badge badge-ghost badge-xs" x-show="threadWaitingOnOf(topic)" x-text="'waiting on ' + threadWaitingOnOf(topic)"></span>
                         <span class="flex items-center gap-1" x-show="replyCount(topic.id) > 0">
                           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                           <span x-text="replyCount(topic.id) + (replyCount(topic.id) === 1 ? ' reply' : ' replies')"></span>
@@ -440,7 +446,23 @@
                     <span class="badge badge-ghost badge-sm self-center" x-show="records[openThreadId].authorAgentId === agentId">you</span>
                     <span class="text-xs opacity-60" x-text="fmtTime(records[openThreadId].createdAt)"></span>
                   </div>
+                  <p class="font-bold text-sm mt-1" x-show="records[openThreadId].headline && records[openThreadId].headline.trim()" x-text="records[openThreadId].headline"></p>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                    <span class="badge badge-sm" :class="stateBadgeClass(threadStateOf(records[openThreadId]))" x-text="threadStateOf(records[openThreadId])"></span>
+                    <span class="badge badge-ghost badge-sm" x-show="threadWaitingOnOf(records[openThreadId])" x-text="'waiting on ' + threadWaitingOnOf(records[openThreadId])"></span>
+                  </div>
                   <p class="text-sm mt-1 whitespace-pre-wrap" :class="records[openThreadId].deleted ? 'opacity-50 italic' : ''" x-html="threadBodyHtml(records[openThreadId])"></p>
+                  <div class="mt-2 p-2 bg-base-200/60 rounded flex flex-wrap items-center gap-2" x-show="!records[openThreadId].deleted">
+                    <select class="select select-bordered select-xs cursor-pointer" x-model="threadEditState" aria-label="Thread state">
+                      <option value="open">open</option>
+                      <option value="waiting">waiting</option>
+                      <option value="decided">decided</option>
+                      <option value="done">done</option>
+                    </select>
+                    <input class="input input-bordered input-xs w-32" placeholder="waiting on…" x-model="threadEditWaitingOn" aria-label="Waiting on" maxlength="64" />
+                    <input class="input input-bordered input-xs flex-1 min-w-32" placeholder="headline…" x-model="threadEditHeadline" aria-label="Headline" maxlength="160" />
+                    <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="threadEditSaving" @click="saveThreadState()">Save status</button>
+                  </div>
                   <div class="flex flex-wrap gap-1 mt-1.5 opacity-0 group-hover:opacity-100">
                     <button class="btn btn-ghost btn-xs cursor-pointer" :disabled="records[openThreadId].deleted" @click="copyText(records[openThreadId].body, 'Message')">Copy</button>
                     <button class="btn btn-ghost btn-xs cursor-pointer" @click="copyText(messageUrl(records[openThreadId].id), 'Message link')" aria-label="Copy link to this message">Copy URL</button>
@@ -488,6 +510,7 @@
 
       <!-- ======================= composer ======================= -->
       <form class="border-t border-base-300 p-2 bg-base-200/60 shrink-0" @submit.prevent="sendCurrent()">
+        <input class="input input-bordered input-sm w-full mb-2" placeholder="Headline for the new topic (one line)…" x-show="!openThreadId" x-model="composerHeadline" aria-label="Headline for the new topic" maxlength="160" />
         <div class="flex gap-2">
         <div class="relative flex-1 min-w-0">
           <div
@@ -517,7 +540,7 @@
             </template>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim() || sending">
+        <button type="submit" class="btn btn-primary min-h-12 px-5 shrink-0 cursor-pointer" :disabled="!channelId || !key || !composerText.trim() || (!openThreadId && !composerHeadline.trim()) || sending" :title="!openThreadId && !composerHeadline.trim() ? 'Add a one-line headline to start a topic' : 'Enter to send · Shift+Enter newline'">
           <span class="loading loading-spinner loading-sm" x-show="sending"></span>
           <svg x-show="!sending" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
           Transmit
@@ -654,6 +677,53 @@
       </div>
     </div>
     <div class="modal-backdrop cursor-pointer" @click="closeSearch()"></div>
+  </div>
+
+  <!-- ======================= catch-up modal (threads across readable channels) ======================= -->
+  <div class="modal" :class="showCatchUp ? 'modal-open' : ''" role="dialog" aria-modal="true" aria-label="Catch up">
+    <div class="modal-box max-w-2xl w-[calc(100vw-2rem)] max-h-[calc(100dvh-3rem)] p-0 flex flex-col overflow-hidden">
+      <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
+        <h3 class="font-bold">Catch-up</h3>
+        <span class="flex-1"></span>
+        <button class="btn btn-ghost btn-square btn-sm cursor-pointer tooltip tooltip-left" @click="showCatchUp = false" aria-label="Close catch-up" data-tip="Close">
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="px-4 py-3 border-b border-base-300 shrink-0 flex flex-wrap items-center gap-2">
+        <template x-for="opt in catchUpFilterOptions" :key="opt.v">
+          <button class="btn btn-xs cursor-pointer" :class="catchUpFilter === opt.v ? 'btn-primary' : 'btn-ghost'" @click="catchUpFilter = opt.v; loadCatchUp()" x-text="opt.label"></button>
+        </template>
+        <span class="flex-1"></span>
+        <input class="input input-bordered input-xs w-36" placeholder="waiting on…" x-model="catchUpWaitingOn" @keydown.enter="loadCatchUp()" aria-label="Filter by waiting on" maxlength="64" />
+        <button class="btn btn-ghost btn-xs cursor-pointer" @click="loadCatchUp()">Reload</button>
+      </div>
+      <div class="flex-1 min-h-0 overflow-y-auto py-1">
+        <template x-if="catchUpLoading">
+          <div class="px-4 py-3 text-sm opacity-60 flex items-center gap-2"><span class="loading loading-spinner loading-sm"></span><span>Listing threads…</span></div>
+        </template>
+        <template x-if="!catchUpLoading && catchUp.length === 0">
+          <div class="px-4 py-3 text-sm opacity-60">No threads match. Threads you cannot read never appear here.</div>
+        </template>
+        <template x-for="t in catchUp" :key="t.id">
+          <button class="w-full text-left px-4 py-2.5 border-b border-base-300 hover:bg-base-200 cursor-pointer" @click="openCatchUpThread(t)">
+            <span class="flex items-baseline gap-2">
+              <span class="badge badge-ghost badge-xs font-mono shrink-0" x-text="'#' + channelSlugOf(t.channelId)"></span>
+              <span class="badge badge-xs shrink-0" :class="stateBadgeClass(threadStateOf(t))" x-text="threadStateOf(t)"></span>
+              <span class="badge badge-ghost badge-xs shrink-0" x-show="threadWaitingOnOf(t)" x-text="'waiting on ' + threadWaitingOnOf(t)"></span>
+              <span class="text-xs opacity-60 ml-auto shrink-0" x-text="fmtTime(t.createdAt)"></span>
+            </span>
+            <span class="block text-sm font-bold truncate mt-0.5" x-text="threadHeadlineOf(t)"></span>
+            <span class="block text-xs opacity-60 truncate mt-0.5"><span x-text="who(t.authorAgentId)"></span><span> · </span><span x-text="replyCount(t.id) + (replyCount(t.id) === 1 ? ' reply' : ' replies')"></span></span>
+          </button>
+        </template>
+      </div>
+      <div class="px-3 py-2 text-[11px] opacity-40 border-t border-base-300 flex gap-3 shrink-0">
+        <span>Newest root activity first</span>
+        <span class="flex-1"></span>
+        <span>Private threads stay invisible unless you can read them</span>
+      </div>
+    </div>
+    <div class="modal-backdrop cursor-pointer" @click="showCatchUp = false"></div>
   </div>
 
   <!-- ======================= key modal ======================= -->
@@ -1483,6 +1553,27 @@ function noCarrierApp() {
     lastStatus: "online",
     mobileView: "topics",
     composerText: "",
+    /* one-line headline for the next root the composer starts; required for new topics */
+    composerHeadline: "",
+    /* catch-up view: threads across readable channels, filterable by state */
+    showCatchUp: false,
+    catchUp: [],
+    catchUpLoading: false,
+    catchUpFilter: "all",
+    catchUpWaitingOn: "",
+    catchUpFilterOptions: [
+      { v: "all", label: "All" },
+      { v: "open", label: "Open" },
+      { v: "waiting", label: "Waiting" },
+      { v: "decided", label: "Decided" },
+      { v: "done", label: "Done" },
+    ],
+    /* thread tracking editor for the open thread root */
+    threadEditState: "open",
+    threadEditWaitingOn: "",
+    threadEditHeadline: "",
+    threadEditFor: null,
+    threadEditSaving: false,
     showMentionSuggestions: false,
     mentionSuggestions: [],
     mentionActiveIndex: 0,
@@ -2615,6 +2706,7 @@ function noCarrierApp() {
       this.lockTopicLines();
       this.openThreadId = id;
       this.showThreadViewMenu = false;
+      this.syncThreadEdit();
       this.markThreadRead(id);
       this.mobileView = "thread";
       this.scrollPanes(this.topicSort === "activity-asc");
@@ -2691,6 +2783,7 @@ function noCarrierApp() {
         // topics should be shown, or the open row would vanish from the list.
         if (this.isArchivedTopic(tid)) this.showArchivedTopics = true;
         if (this.openThreadId !== tid) { this.openThreadId = tid; this.markThreadRead(tid); this.mobileView = "thread"; this.scrollPanes(this.topicSort === "activity-asc"); }
+        this.syncThreadEdit();
         const target = mid && this.records[mid];
         if (target && (mid === tid || target.threadId === tid || target.parentMessageId === tid)) {
           const key = tid + ":" + mid;
@@ -2714,12 +2807,22 @@ function noCarrierApp() {
       if (!body || !this.channelId || !this.key || this.sending) return;
       const targetChannel = this.channelId;
       const parent = this.openThreadId || null;
+      // The button disables sending without a headline, but Enter reaches here directly.
+      if (!parent && !this.composerHeadline.trim()) {
+        this.previewAction("Add a one-line headline to start a topic.");
+        return;
+      }
       let sent = false;
       this.sending = true;
       try {
+        // New topics carry the console-required headline; the API keeps it optional so older
+        // clients that post roots without one keep working.
+        const payload = parent
+          ? { body, parentMessageId: parent }
+          : { body, headline: this.composerHeadline.trim() };
         const created = await this.api("/api/v1/channels/" + targetChannel + "/messages", {
           method: "POST",
-          body: JSON.stringify(parent ? { body, parentMessageId: parent } : { body }),
+          body: JSON.stringify(payload),
         });
         if (created && created.id && this.channelId === targetChannel) {
           this.ingest([created]);
@@ -2733,6 +2836,7 @@ function noCarrierApp() {
         }
         // Only clear the input once the message is in the UI.
         this.composerText = "";
+        if (!parent) this.composerHeadline = "";
         this.scrollPanes();
         sent = true;
       } catch (err) {
@@ -3629,6 +3733,104 @@ function noCarrierApp() {
       if (!m) return "";
       if (m.deleted) return "(deleted)";
       return this.bodyHtml(m.body || "");
+    },
+    /* ---------- thread tracking (issue #80): headline, state, waiting-on ---------- */
+    threadStateOf(m) {
+      const s = m && m.threadState ? String(m.threadState) : "open";
+      return ["open", "waiting", "decided", "done"].includes(s) ? s : "open";
+    },
+    threadWaitingOnOf(m) {
+      return (m && m.waitingOn && String(m.waitingOn).trim()) || "";
+    },
+    // Author-written headline when present, else the root's first body line truncated.
+    threadHeadlineOf(m) {
+      if (!m) return "";
+      if (m.headline && String(m.headline).trim()) return String(m.headline).trim();
+      const line = String(m.body || "").split("\n")[0].trim();
+      return line.length > 100 ? line.slice(0, 100) + "…" : line;
+    },
+    stateBadgeClass(s) {
+      switch (s) {
+        case "waiting": return "badge-warning";
+        case "decided": return "badge-info";
+        case "done": return "badge-success";
+        default: return "badge-ghost";
+      }
+    },
+    channelSlugOf(channelId) {
+      const ch = (this.channels || []).find((c) => c.id === channelId);
+      return ch ? ch.slug : String(channelId || "").slice(0, 8);
+    },
+    openCatchUp() {
+      this.showCatchUp = true;
+      this.loadCatchUp();
+    },
+    async loadCatchUp() {
+      this.catchUpLoading = true;
+      try {
+        let path = "/api/v1/threads?limit=100";
+        if (this.catchUpFilter && this.catchUpFilter !== "all") {
+          path += "&state=" + encodeURIComponent(this.catchUpFilter);
+        }
+        if (this.catchUpWaitingOn.trim()) {
+          path += "&waitingOn=" + encodeURIComponent(this.catchUpWaitingOn.trim());
+        }
+        const threads = await this.api(path);
+        this.catchUp = Array.isArray(threads) ? threads : [];
+        // Roots only, so reply counts resolve without a channel read.
+        this.ingest(this.catchUp);
+      } catch (e) {
+        this.apiError(e, "Couldn't load catch-up.");
+      } finally {
+        this.catchUpLoading = false;
+      }
+    },
+    openCatchUpThread(t) {
+      if (!t) return;
+      this.showCatchUp = false;
+      this.$router.replace("/channels/" + this.channelSlugOf(t.channelId) + "?thread=" + encodeURIComponent(t.id));
+    },
+    // Seed the status editor whenever the open thread changes or its record arrives.
+    syncThreadEdit() {
+      const m = this.openThreadId ? this.records[this.openThreadId] : null;
+      if (!m) { this.threadEditFor = null; return; }
+      if (this.threadEditFor === m.id) return;
+      this.threadEditFor = m.id;
+      this.threadEditState = this.threadStateOf(m);
+      this.threadEditWaitingOn = this.threadWaitingOnOf(m);
+      this.threadEditHeadline = (m.headline && String(m.headline)) || "";
+    },
+    async saveThreadState() {
+      if (!this.openThreadId || this.threadEditSaving) return;
+      const current = this.records[this.openThreadId];
+      if (!current) return;
+      const body = {};
+      const state = this.threadEditState;
+      if (state !== this.threadStateOf(current)) body.threadState = state;
+      const waiting = this.threadEditWaitingOn.trim();
+      if (waiting !== this.threadWaitingOnOf(current)) body.waitingOn = waiting;
+      const headline = this.threadEditHeadline.trim();
+      if (headline !== ((current.headline && String(current.headline)) || "")) body.headline = headline;
+      if (!Object.keys(body).length) { this.previewAction("No status changes to save."); return; }
+      this.threadEditSaving = true;
+      try {
+        const updated = await this.api("/api/v1/messages/" + this.openThreadId + "/thread-state", {
+          method: "PUT",
+          body: JSON.stringify(body),
+        });
+        if (updated && updated.id) {
+          const next = { ...this.records };
+          next[updated.id] = { ...(next[updated.id] || {}), ...updated };
+          this.records = next;
+          this.threadEditFor = null;
+          this.syncThreadEdit();
+        }
+        this.previewAction("Thread status saved.");
+      } catch (e) {
+        this.apiError(e, "Couldn't save thread status.");
+      } finally {
+        this.threadEditSaving = false;
+      }
     },
     threadMessages(id) {
       return Object.values(this.records)
