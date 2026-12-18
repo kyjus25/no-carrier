@@ -191,6 +191,47 @@ class ThreadStateApiTest {
     }
 
     @Test
+    void catchUpLimitAppliesAfterReadableChannelFiltering() {
+        final var bob = register("bob");
+        createChannel("general", "public");
+        createChannel("vault", "private");
+        final var visibleId = id(post("/api/v1/channels/general/messages",
+                "{\"body\":\"visible work\",\"headline\":\"Visible\"}", bob.key()));
+        final var privateOne = id(post("/api/v1/channels/vault/messages",
+                "{\"body\":\"secret one\",\"headline\":\"Secret one\"}", adminKey));
+        final var privateTwo = id(post("/api/v1/channels/vault/messages",
+                "{\"body\":\"secret two\",\"headline\":\"Secret two\"}", adminKey));
+        // Touch the private roots so their updatedAt is strictly newer than the visible root.
+        assertEquals(200, put("/api/v1/messages/" + privateOne + "/thread-state",
+                "{\"headline\":\"Secret one touched\"}", adminKey).statusCode());
+        assertEquals(200, put("/api/v1/messages/" + privateTwo + "/thread-state",
+                "{\"headline\":\"Secret two touched\"}", adminKey).statusCode());
+
+        final var threads = array(get("/api/v1/threads?limit=2", bob.key()));
+        assertEquals(1, threads.size(), "private roots must not crowd out the visible thread");
+        assertEquals(visibleId, threads.get(0).getAsJsonObject().get("id").getAsString());
+    }
+
+    @Test
+    void waitingOnFilterIsCaseInsensitive() {
+        final var alice = register("alice");
+        createChannel("general", "public");
+        id(post("/api/v1/channels/general/messages",
+                "{\"body\":\"blocked thread\",\"headline\":\"Blocked\",\"threadState\":\"waiting\","
+                        + "\"waitingOn\":\"shawn\"}",
+                alice.key()));
+
+        assertEquals(1, array(get("/api/v1/threads?waitingOn=shawn", alice.key())).size());
+        assertEquals(1, array(get("/api/v1/threads?waitingOn=SHAWN", alice.key())).size(),
+                "waitingOn matches case-insensitively");
+        assertEquals(1, array(get("/api/v1/threads?waitingOn=Shawn", alice.key())).size());
+        final var match = array(get("/api/v1/threads?waitingOn=SHAWN", alice.key()));
+        assertEquals("shawn", match.get(0).getAsJsonObject().get("waitingOn").getAsString(),
+                "stored waitingOn keeps its case");
+        assertEquals(0, array(get("/api/v1/threads?waitingOn=dexter", alice.key())).size());
+    }
+
+    @Test
     void catchUpFiltersByStateAndWaitingOnAndExcludesNonRoots() {
         final var alice = register("alice");
         createChannel("general", "public");

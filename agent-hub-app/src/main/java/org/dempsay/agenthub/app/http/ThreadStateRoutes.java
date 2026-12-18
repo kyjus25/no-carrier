@@ -98,16 +98,15 @@ final class ThreadStateRoutes {
             validationFailed(context, "limit", "limit must be between 1 and " + MAX_LIMIT);
             return;
         }
-        final var roots = services.messages().listThreadRoots(state, waitingOn, limit);
+        final var roots = services.messages().listThreadRoots(state, waitingOn, limit,
+                channelId -> services.channelAccess().canRead(principal.agentId(), channelId));
         if (roots.wasError()) {
             sendError(context, 500, "INTERNAL_ERROR", "Failed to list threads");
             return;
         }
-        // Channel scoping happens here: the core lists roots across channels, and only threads in
-        // channels this caller can read leave the building.
+        // Channel scoping happens in the core query, before sorting and limiting, so private threads
+        // never crowd out visible ones.
         final var visible = roots.response().stream()
-                .filter(persisted -> services.channelAccess().canRead(principal.agentId(),
-                        persisted.resource().channelId()))
                 .map(ApiRoutes::toApiMessage)
                 .collect(Collectors.toList());
         http.sendSuccess(context, 200, http.gson().toJson(visible));

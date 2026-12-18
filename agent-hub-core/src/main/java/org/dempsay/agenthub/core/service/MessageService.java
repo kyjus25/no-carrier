@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.dempsay.aether.api.access.AetherPrincipal;
@@ -363,7 +364,7 @@ public class MessageService implements MessagePort {
 
     @Override
     public ExceptionalResponse<List<AetherPersisted<MessageDto>>> listThreadRoots(final String threadState,
-            final String waitingOn, final int limit) {
+            final String waitingOn, final int limit, final Predicate<String> readableChannel) {
         final var state = trim(threadState);
         final var wanted = state == null || state.isEmpty() ? null : state;
         if (wanted != null && !MessageDto.THREAD_STATES.contains(wanted)) {
@@ -384,10 +385,13 @@ public class MessageService implements MessagePort {
             if (Boolean.TRUE.equals(message.deleted()) || message.isArchived()) {
                 continue;
             }
+            if (readableChannel != null && !readableChannel.test(message.channelId())) {
+                continue;
+            }
             if (wanted != null && !wanted.equals(message.effectiveThreadState())) {
                 continue;
             }
-            if (who != null && !who.equals(message.waitingOn())) {
+            if (who != null && !who.equalsIgnoreCase(message.waitingOn())) {
                 continue;
             }
             roots.add(persisted);

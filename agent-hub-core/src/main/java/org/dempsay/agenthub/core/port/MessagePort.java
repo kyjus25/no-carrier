@@ -2,6 +2,7 @@ package org.dempsay.agenthub.core.port;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import org.dempsay.aether.api.store.AetherPersisted;
 import org.dempsay.agenthub.api.model.MessageDto;
@@ -129,13 +130,19 @@ public interface MessagePort {
      * excluding tombstones and archived rows. Ordered by {@code updatedAt} descending, then id descending,
      * so a state change surfaces the thread; ordering reflects the root's own writes, not its replies.
      *
+     * <p>Channel scoping happens here, before sorting and limiting, so roots the caller cannot read
+     * never crowd out visible threads.
+     *
      * @param threadState when non-blank, keep only roots whose effective state equals it; an unknown value
      *     fails the call
-     * @param waitingOn when non-blank, keep only roots stored with exactly this identity
+     * @param waitingOn when non-blank, keep only roots whose stored identity matches it
+     *     case-insensitively; the stored value is unchanged
      * @param limit max roots; non-positive means 50, above 100 means 100
+     * @param readableChannel predicate returning true for channel ids the caller may read; roots in
+     *     other channels are excluded before sorting and limiting; null means no channel filtering
      * @return matching roots, or failure for an unknown state or a store error
      * @since 1.1.0
      */
     ExceptionalResponse<List<AetherPersisted<MessageDto>>> listThreadRoots(String threadState, String waitingOn,
-            int limit);
+            int limit, Predicate<String> readableChannel);
 }
