@@ -161,6 +161,32 @@ class PipedAddTests(InstallerTestCase):
         # No server running: the bin is installed immediately on add.
         self.assertTrue(Path(self.bin_path).exists())
 
+    def test_confucius_entry_validity_is_app_aware(self):
+        entry = {"app": "confucius", "kind": "muse", "wake_secret": "s",
+                 "delivery_cmd": "/bin/true {text}",
+                 "confucius_base": "https://confucius.example.com",
+                 "confucius_token": "tok"}
+        self.assertTrue(self.ns["_entry_valid"](entry))
+        self.assertFalse(self.ns["_entry_valid"](dict(entry, confucius_token="")))
+        self.assertEqual("no-carrier", self.ns["app_of"](VALID_ENTRY))
+        self.assertEqual("confucius", self.ns["app_of"](entry))
+
+    def test_piped_add_confucius_scaffolds_own_session(self):
+        cfg = {"receivers": {}}
+        with mock.patch.dict(os.environ, {"CONFUCIUS_WAKE_SECRET": "wake-s",
+                                          "CONFUCIUS_TOKEN": "tok",
+                                          "CONFUCIUS_BASE": "https://confucius.example.com"}):
+            result = self.ns["do_add"](cfg, "confucius", strict=False)
+        self.assertEqual("added confucius receiver (confucius)", result)
+        entry = cfg["receivers"]["confucius"]
+        self.assertEqual("confucius", entry["app"])
+        self.assertEqual("muse", entry["kind"])
+        self.assertIn("{session_id}", entry["delivery_cmd"])
+        # Its own thread, not the shared board side chat.
+        self.assertTrue(entry["session_id"])
+        self.assertNotEqual("046bc2f9-8b21-43c2-a848-0dd26af56594", entry["session_id"])
+        self.assertTrue(self.ns["_entry_valid"](entry))
+
     def test_add_defers_bin_install_while_server_running(self):
         # Replacing the bin under a running server would hide the change
         # from the exit-time sync's bin_changed restart detection.

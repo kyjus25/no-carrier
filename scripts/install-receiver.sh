@@ -21,16 +21,19 @@ guided_mode=auto
 
 usage() {
   cat <<'EOF'
-Usage: install-receiver.sh [--add nanobot|muse|--edit NAME|--remove NAME|--list] [--dest DIR] [--config PATH] [--guided|--no-guided]
-       install-receiver.sh [--nanobot|--muse|--both] [--dest DIR] [--config PATH]
+Usage: install-receiver.sh [--add nanobot|muse|confucius|--edit NAME|--remove NAME|--list] [--dest DIR] [--config PATH] [--guided|--no-guided]
+       install-receiver.sh [--nanobot|--muse|--confucius|--both] [--dest DIR] [--config PATH]
 
 Manage the receivers table in --config (default
 ~/.config/no-carrier/receivers.json, or $RECEIVER_CONFIG) and install the
 single shared receiver (no-carrier-receiver.py, mode 700) into --dest (default
 ~/.local/bin, or $INSTALL_DEST):
   (no flags)              interactive table: add/edit/remove receivers
-  --add KIND              add a receiver of kind nanobot or muse
-  --nanobot/--muse/--both shorthand for --add
+  --add KIND              add a receiver of kind nanobot, muse, or confucius
+                          (confucius = a muse entry for the Confucius app:
+                          wakes route by secret, prompt from the wake
+                          payload, own musegadget session id)
+  --nanobot/--muse/--confucius/--both shorthand for --add
   --edit NAME             edit the named receiver entry (guided prompts
                           prefilled with its current values; Enter keeps
                           a value, and a failed board fetch aborts the
@@ -55,17 +58,18 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --nanobot) actions+=("add:nanobot"); actions_given=1; saw_nonlist=1 ;;
     --muse) actions+=("add:muse"); actions_given=1; saw_nonlist=1 ;;
+    --confucius) actions+=("add:confucius"); actions_given=1; saw_nonlist=1 ;;
     --both|--all) actions+=("add:nanobot" "add:muse"); actions_given=1; saw_nonlist=1 ;;
     --add)
       shift
       case "${1:-}" in
-        nanobot|muse) actions+=("add:$1"); actions_given=1; saw_nonlist=1 ;;
-        *) echo "--add needs nanobot or muse" >&2; exit 2 ;;
+        nanobot|muse|confucius) actions+=("add:$1"); actions_given=1; saw_nonlist=1 ;;
+        *) echo "--add needs nanobot, muse, or confucius" >&2; exit 2 ;;
       esac ;;
     --add=*)
       case "${1#--add=}" in
-        nanobot|muse) actions+=("add:${1#--add=}"); actions_given=1; saw_nonlist=1 ;;
-        *) echo "--add needs nanobot or muse" >&2; exit 2 ;;
+        nanobot|muse|confucius) actions+=("add:${1#--add=}"); actions_given=1; saw_nonlist=1 ;;
+        *) echo "--add needs nanobot, muse, or confucius" >&2; exit 2 ;;
       esac ;;
     --remove)
       shift
@@ -262,7 +266,7 @@ fi
 tmp_py=$(mktemp "${TMPDIR:-/tmp}/install-receiver.XXXXXX")
 trap 'rm -f "$tmp_py"' EXIT
 cat >"$tmp_py" <<'PY'
-import json, os, shutil, subprocess, sys, urllib.error, urllib.request
+import json, os, shutil, subprocess, sys, urllib.error, urllib.request, uuid
 try:
     import termios, tty
 except Exception:
@@ -339,6 +343,9 @@ def kind_of(entry):
         return "muse"
     return "nanobot" if "wake-launch" in delivery else "-"
 
+def app_of(entry):
+    return entry.get("app") or "no-carrier"
+
 def print_paths():
     cfg_mark = "%s✔%s" % (C_GREEN, C_RESET) if os.path.exists(PATH) else "%s✘%s" % (C_RED, C_RESET)
     print("%sReceivers config:%s %s %s" % (C_BOLD, C_RESET, PATH, cfg_mark))
@@ -396,11 +403,14 @@ def print_table(cfg):
     rows = []
     for name in sorted(rec):
         e = rec[name]
-        board = e.get("board_base") or os.environ.get("NO_CARRIER_BASE") or os.environ.get("BOARD_URL") or "(receiver env)"
-        rows.append((name, kind_of(e), board))
+        if app_of(e) == "confucius":
+            base = e.get("confucius_base") or os.environ.get("CONFUCIUS_BASE") or "(receiver env)"
+        else:
+            base = e.get("board_base") or os.environ.get("NO_CARRIER_BASE") or os.environ.get("BOARD_URL") or "(receiver env)"
+        rows.append((name, kind_of(e), app_of(e), base))
     if not rows:
-        rows = [("(no receivers configured)", "", "")]
-    render(("NAME", "KIND", "BOARD"), rows)
+        rows = [("(no receivers configured)", "", "", "")]
+    render(("NAME", "KIND", "APP", "BASE"), rows)
 
 def read_line(prompt, secret=False):
     """Read one line with explicit backspace handling on a TTY.
@@ -495,6 +505,11 @@ def ask_secret(prompt, suggestion=None, required=True):
         print("a value is required", file=sys.stderr)
 
 def default_delivery(kind):
+    if kind == "confucius":
+        # Confucius gets its own musegadget thread: {session_id} is
+        # substituted from the entry's session_id (a fresh UUID per
+        # entry), never the shared board side chat below.
+        return "docker exec musegadget musegadget send-user-msg --session-id {session_id} {text}"
     if kind == "muse":
         # One shared side-chat session for every muse entry: the same
         # --session-id always, so nudges land in the same side chat.
@@ -772,16 +787,64 @@ def collect(kind, existing, edit_name=None, edit_entry=None):
         entry.pop("board_key", None)
     return name, entry
 
+def collect_confucius(existing, edit_name=None, edit_entry=None):
+    """Guided prompts for a Confucius entry (add or edit).
+
+    No board fetch: Confucius wakes carry their payload, so the entry
+    only needs the API base, the agent token (kept in this config; the
+    wake prompt points at it instead of copying it into the thread),
+    the wake secret shared with the agent's Confucius wake settings,
+    and its own musegadget session id. Returns (name, entry) or None."""
+    editing = edit_entry is not None
+    current = edit_entry or {}
+    name = ask("Entry name", edit_name or current.get("name") or "confucius")
+    if name in existing:
+        print("receiver %r is already configured — %s aborted"
+              % (name, "edit" if editing else "add"), file=sys.stderr)
+        return None
+    base = ask("Confucius base URL",
+               current.get("confucius_base") or os.environ.get("CONFUCIUS_BASE")
+               or "https://confucius.example.com")
+    token = ask_secret("Confucius agent token",
+                       current.get("confucius_token") or os.environ.get("CONFUCIUS_TOKEN") or None, True)
+    secret = ask_secret("Wake secret (shared with Confucius agent wake settings)",
+                        current.get("wake_secret") or os.environ.get("CONFUCIUS_WAKE_SECRET") or None, True)
+    while secret in {e.get("wake_secret") for e in existing.values()}:
+        print("wake secret already used by another receiver; wakes are routed by secret, so it must be unique", file=sys.stderr)
+        secret = ask_secret("Wake secret (shared with Confucius agent wake settings)", None, True)
+    session_id = ask("Musegadget session id (its own thread)",
+                     current.get("session_id") or str(uuid.uuid4()))
+    delivery = ask("Delivery command", current.get("delivery_cmd") or default_delivery("confucius"))
+    entry = dict(current)
+    entry.update({"app": "confucius", "kind": "muse", "wake_secret": secret,
+                  "delivery_cmd": delivery, "session_id": session_id,
+                  "confucius_base": base, "confucius_token": token})
+    entry.pop("digest_self", None)
+    return name, entry
+
 def _entry_valid(entry):
     """True when a saved entry passes the receiver's required-field
-    check (non-empty strings). Placeholder entries (digest_self=""),
-    which load_config rejects, are not valid."""
-    return isinstance(entry, dict) and all(
-        isinstance(entry.get(field), str) and entry[field]
-        for field in ("wake_secret", "digest_self", "delivery_cmd"))
+    check (non-empty strings, per app). Placeholder entries
+    (digest_self=""), which load_config rejects, are not valid."""
+    if not isinstance(entry, dict):
+        return False
+    fields = ("wake_secret", "delivery_cmd", "confucius_base", "confucius_token") \
+        if app_of(entry) == "confucius" else ("wake_secret", "digest_self", "delivery_cmd")
+    return all(isinstance(entry.get(field), str) and entry[field] for field in fields)
 
 def placeholder(kind, existing):
     name = kind
+    if kind == "confucius":
+        secret = os.environ.get("CONFUCIUS_WAKE_SECRET", "")
+        if name in existing or (secret and secret in {e.get("wake_secret") for e in existing.values()}):
+            return None
+        entry = {"app": "confucius", "kind": "muse",
+                 "wake_secret": secret,
+                 "delivery_cmd": default_delivery("confucius"),
+                 "session_id": os.environ.get("CONFUCIUS_SESSION_ID") or str(uuid.uuid4()),
+                 "confucius_base": os.environ.get("CONFUCIUS_BASE") or "https://confucius.example.com",
+                 "confucius_token": os.environ.get("CONFUCIUS_TOKEN", "")}
+        return name, entry
     secret = os.environ.get("WAKE_SECRET", "")
     if name in existing or (secret and secret in {e.get("wake_secret") for e in existing.values()}):
         return None
@@ -798,7 +861,7 @@ def placeholder(kind, existing):
 def do_add(cfg, kind, strict=False):
     rec = cfg.setdefault("receivers", {})
     if GUIDED:
-        got = collect(kind, rec)
+        got = collect_confucius(rec) if kind == "confucius" else collect(kind, rec)
         if got is None:
             # collect bailed out (board unreachable / agent not found /
             # wake submit failed); nothing was saved.
@@ -836,7 +899,7 @@ def do_add(cfg, kind, strict=False):
     # the config itself still applies live via the server's reload.
     if not server_running():
         do_install_receiver()
-    if kind == "muse":
+    if kind in ("muse", "confucius"):
         # Adding a muse agent auto-starts the HTTP server immediately.
         # The exit-time sync then persists it. (It stops automatically
         # when the last muse entry is removed; there is no manual
@@ -901,7 +964,11 @@ def do_edit(cfg, name_arg=None, strict=False):
     if kind not in ("muse", "nanobot"):
         kind = "nanobot"
     others = {k: v for k, v in rec.items() if k != name}
-    got = collect(kind, others, edit_name=name, edit_entry=entry)
+    if app_of(entry) == "confucius":
+        kind = "confucius"
+        got = collect_confucius(others, edit_name=name, edit_entry=entry)
+    else:
+        got = collect(kind, others, edit_name=name, edit_entry=entry)
     if got is None:
         # collect bailed out; the saved entry is untouched.
         if strict:
@@ -1188,7 +1255,8 @@ def do_remove(cfg, name_arg=None, strict=False):
 
 def available_options(cfg):
     receivers = cfg.get("receivers", {})
-    options = [("add-nanobot", "Add a nanobot receiver"), ("add-muse", "Add a muse receiver")]
+    options = [("add-nanobot", "Add a nanobot receiver"), ("add-muse", "Add a muse receiver"),
+               ("add-confucius", "Add a Confucius receiver")]
     if receivers:
         options.append(("edit", "Edit an agent entry"))
         options.append(("remove", "Remove an agent entry"))
@@ -1200,11 +1268,12 @@ def choose_action(cfg):
     options = available_options(cfg)
     if not sys.stdin.isatty() or termios is None:
         try:
-            raw = input("Action [add nanobot, add muse, edit, remove, done]: ")
+            raw = input("Action [add nanobot, add muse, add confucius, edit, remove, done]: ")
         except EOFError:
             return "done"
         aliases = {"add nanobot": "add-nanobot", "nanobot": "add-nanobot", "n": "add-nanobot",
                    "add muse": "add-muse", "muse": "add-muse", "m": "add-muse",
+                   "add confucius": "add-confucius", "confucius": "add-confucius", "c": "add-confucius",
                    "edit": "edit", "edit entry": "edit", "e": "edit",
                    "remove": "remove", "remove entry": "remove", "r": "remove",
                    "done": "done", "d": "done", "q": "done", "quit": "done", "exit": "done", "": "done"}
@@ -1217,7 +1286,7 @@ def choose_action(cfg):
             return "remove:" + text[7:].strip()
         if text.startswith("edit "):
             return "edit:" + text[5:].strip()
-        print("please enter: add nanobot, add muse, edit, remove, or done")
+        print("please enter: add nanobot, add muse, add confucius, edit, remove, or done")
         return None
     bold, cyan, dim, reset = C_BOLD, C_CYAN, C_DIM, C_RESET
     cursor = 0
@@ -1297,6 +1366,8 @@ def main():
                 do_add(cfg, "nanobot")
             elif action == "add-muse":
                 do_add(cfg, "muse")
+            elif action == "add-confucius":
+                do_add(cfg, "confucius")
             elif action == "edit" or action.startswith("edit:"):
                 do_edit(cfg, action[5:] if action.startswith("edit:") else None)
             elif action == "remove" or action.startswith("remove:"):

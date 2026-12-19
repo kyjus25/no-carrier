@@ -608,5 +608,129 @@ class ReceiverGlueTests(EnvTestCase):
         self.assertEqual("from-entry", receiver.fallback_message({"fallback_message": "from-entry"}))
 
 
+CONFUCIUS_ENTRY = {
+    "app": "confucius",
+    "kind": "muse",
+    "wake_secret": "confucius-secret",
+    "delivery_cmd": "docker exec musegadget musegadget send-user-msg --session-id {session_id} {text}",
+    "session_id": "confucius-session",
+    "confucius_base": "https://confucius.example.com",
+    "confucius_token": "agent-token",
+}
+
+
+class ConfuciusTests(EnvTestCase):
+    def entries(self):
+        return {
+            "dexter": {"wake_secret": "board-secret", "digest_self": "dexter",
+                       "delivery_cmd": "/bin/true {text}"},
+            "confucius": dict(CONFUCIUS_ENTRY),
+        }
+
+    def match(self, entries, headers):
+        return receiver.match_entry(entries, "/", headers.get)
+
+    def test_key_routes_to_the_right_app(self):
+        e = self.entries()
+        self.assertEqual(("dexter", e["dexter"], "ok"),
+                         self.match(e, {"X-Agent-Hub-Wake-Key": "board-secret"}))
+        self.assertEqual(("confucius", e["confucius"], "ok"),
+                         self.match(e, {"X-Confucius-Secret": "confucius-secret"}))
+        # Confucius also sends the secret as a Bearer token.
+        self.assertEqual(("confucius", e["confucius"], "ok"),
+                         self.match(e, {"Authorization": "Bearer confucius-secret"}))
+        # Cross-app keys and unknown keys are rejected.
+        self.assertEqual((None, None, "badkey"),
+                         self.match(e, {"X-Confucius-Secret": "board-secret"}))
+        self.assertEqual((None, None, "badkey"),
+                         self.match(e, {"X-Agent-Hub-Wake-Key": "confucius-secret"}))
+        self.assertEqual((None, None, "badkey"),
+                         self.match(e, {"Authorization": "Bearer board-secret"}))
+        self.assertEqual((None, None, "badkey"), self.match(e, {}))
+
+    def test_default_app_is_no_carrier(self):
+        self.assertEqual("no-carrier", receiver.entry_app({}))
+        self.assertEqual("X-Agent-Hub-Wake-Key", receiver.wake_header({}))
+        self.assertEqual("X-Confucius-Secret", receiver.wake_header(CONFUCIUS_ENTRY))
+
+    def test_prompt_carries_event_ids_and_api_pointer_not_token(self):
+        body = json.dumps({"type": "confucius.decide", "ticket_id": "t-1",
+                           "decision_id": "d-1", "source_agent": "dex",
+                           "title": "Ship it?", "status": "responded"}).encode()
+        text = receiver.confucius_prompt("confucius", CONFUCIUS_ENTRY, body)
+        for needle in ("confucius.decide", "ticket_id: t-1", "decision_id: d-1",
+                       "/api/guide", "confucius_token", "confucius_base",
+                       "displayLabel", "/api/decisions/{decision_id}/ack"):
+            self.assertIn(needle, text)
+        self.assertNotIn("agent-token", text)
+        # No complete links in the prompt: paths only, base stays in config.
+        self.assertNotIn("http://", text)
+        self.assertNotIn("https://", text)
+
+    def test_prompt_survives_garbage_body_and_marks_test_pings(self):
+        text = receiver.confucius_prompt("confucius", CONFUCIUS_ENTRY, b"not json")
+        self.assertIn("confucius wake:", text)
+        body = json.dumps({"type": "confucius.test", "ticket_id": "t-9"}).encode()
+        self.assertIn("test ping", receiver.confucius_prompt("confucius", CONFUCIUS_ENTRY, body))
+
+    def test_prompt_explains_each_event_type(self):
+        expectations = {
+            "confucius.status_check": ("recalculate", "Do not answer its questions"),
+            "confucius.chat": ("chat message", "/api/cards/{ticket_id}/chat"),
+            "confucius.dismissed": ("dismissed", "Do not reopen"),
+            "confucius.something_new": ("unrecognized", "/api/guide"),
+            "confucius.decide": ("answered your ticket", "displayLabel"),
+        }
+        for event, needles in expectations.items():
+            body = json.dumps({"type": event, "ticket_id": "t-1"}).encode()
+            text = receiver.confucius_prompt("confucius", CONFUCIUS_ENTRY, body)
+            for needle in needles:
+                self.assertIn(needle, text, event)
+            self.assertNotIn("http", text, event)
+
+    def test_handle_wake_confucius_delivers_to_its_own_session(self):
+        sent = []
+        body = json.dumps({"type": "confucius.chat", "ticket_id": "t-2"}).encode()
+        with mock.patch.object(receiver, "send_nudge",
+                               side_effect=lambda entry, text: sent.append((entry, text))):
+            receiver.handle_wake("127.0.0.1", "confucius", dict(CONFUCIUS_ENTRY), body=body)
+        self.assertEqual(1, len(sent))
+        self.assertEqual("confucius-session", sent[0][0]["session_id"])
+        self.assertIn("ticket_id: t-2", sent[0][1])
+
+    def test_send_nudge_substitutes_session_id(self):
+        with mock.patch.object(receiver.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            receiver.send_nudge(dict(CONFUCIUS_ENTRY), "hello")
+        argv = run.call_args[0][0]
+        self.assertIn("confucius-session", argv)
+        self.assertIn("hello", argv)
+
+    def write_config(self, entries):
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"receivers": entries}, handle)
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_load_config_confucius_entry_needs_no_digest_self(self):
+        entries = receiver.load_config(self.write_config({"confucius": dict(CONFUCIUS_ENTRY)}))
+        self.assertEqual("confucius", entries["confucius"]["app"])
+
+    def test_load_config_rejects_unknown_app_and_missing_confucius_fields(self):
+        with self.assertRaises(SystemExit):
+            receiver.load_config(self.write_config(
+                {"x": dict(CONFUCIUS_ENTRY, app="other")}))
+        for field in ("confucius_base", "confucius_token", "wake_secret", "delivery_cmd"):
+            entry = dict(CONFUCIUS_ENTRY)
+            del entry[field]
+            with self.subTest(field=field), self.assertRaises(SystemExit):
+                receiver.load_config(self.write_config({"confucius": entry}))
+
+    def test_digest_once_refuses_confucius_entry(self):
+        os.environ["RECEIVER_CONFIG"] = self.write_config({"confucius": dict(CONFUCIUS_ENTRY)})
+        self.assertEqual(3, receiver.digest_once(["--digest", "--entry", "confucius"]))
+
+
 if __name__ == "__main__":
     unittest.main()

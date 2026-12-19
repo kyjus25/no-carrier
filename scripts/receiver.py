@@ -5,8 +5,17 @@ One receiver serves every account from one JSON config ($RECEIVER_CONFIG,
 default ~/.config/no-carrier/receivers.json, mode 600 on the host):
 
     {"receivers": {"<name>": {
-      "wake_secret": "...",               (required; shared with board wake settings)
-      "digest_self": "...",               (required)
+      "app": "no-carrier" | "confucius",  (optional; default "no-carrier")
+      "wake_secret": "...",               (required; shared with the app's wake settings;
+                               wakes are routed to an entry by this secret, so
+                               one receiver serves both apps and the matched
+                               entry's app decides how the wake is prompted)
+      "digest_self": "...",               (required for no-carrier entries)
+      "confucius_base": "...",            (required for confucius entries)
+      "confucius_token": "...",           (required for confucius entries; agent API token)
+      "session_id": "...",                (optional; substituted for {session_id}
+                               in delivery_cmd, so each app can land in its
+                               own musegadget thread)
       "delivery_cmd": "... {text}",       (required)
       "digest_log": "...",                (optional)
       "digest_deferred_channels": ["..."], (optional; channels held out of the
@@ -42,7 +51,12 @@ bin, every permutation.
     Muse    | Yes (HTTP serving :28080)
     Nanobot | Yes (digest configured)
 
-Flow per wake (server mode): validate the entry's secret header (body ignored) -> run
+Flow per wake (server mode): route by wake secret to an entry; the
+entry's app decides the prompt. A confucius entry turns the wake payload
+(event type, ticket/decision ids) into a prompt naming the Confucius API
+base and where its agent token lives in this config, delivered via the
+entry's own delivery_cmd/session_id. A no-carrier entry: validate the
+entry's secret header (body ignored) -> run
 the in-process digest core (board-owned unread state, read-only,
 relevance mirroring board wake rules plus optional per-entry
 deferred/quiet tiers from config, watched channels fetched from the
@@ -92,7 +106,20 @@ DEFAULT_FALLBACK = "no-carrier wake: check the board"
 TEST_WAKE_MESSAGE = "wake digest: reason: test — this is a manual wake ping; delivery path OK (no relevant unread digest for %s)"
 TEST_WAKE_PREFIX = "wake digest: reason: test — this is a manual wake ping."
 DEFAULT_CONFIG_PATH = os.path.expanduser("~/.config/no-carrier/receivers.json")
+APPS = ("no-carrier", "confucius")
 REQUIRED_FIELDS = ("wake_secret", "digest_self", "delivery_cmd")
+REQUIRED_FIELDS_BY_APP = {
+    "no-carrier": REQUIRED_FIELDS,
+    "confucius": ("wake_secret", "delivery_cmd", "confucius_base", "confucius_token"),
+}
+# Confucius sends its wake secret in X-Confucius-Secret and as a Bearer
+# token; the board sends X-Agent-Hub-Wake-Key. An explicit wake_header
+# in the entry overrides either default.
+DEFAULT_WAKE_HEADERS = {"no-carrier": "X-Agent-Hub-Wake-Key", "confucius": "X-Confucius-Secret"}
+
+
+def entry_app(entry):
+    return entry.get("app") or "no-carrier"
 ADMIN = "admin"
 MAX_MESSAGES, MAX_BYTES, BODY_CHARS = 20, 6 * 1024, 500
 PAGE, TOTAL_SECONDS, HTTP_TIMEOUT = 100, 20.0, 5.0
@@ -505,7 +532,9 @@ def send_nudge(entry, text):
         logging.warning("delivery_cmd is not set for entry; cannot deliver nudge")
         return
     try:
-        argv = [token.replace("{text}", text) for token in shlex.split(template)]
+        session_id = entry.get("session_id") or ""
+        argv = [token.replace("{session_id}", session_id).replace("{text}", text)
+                for token in shlex.split(template)]
     except ValueError:
         logging.warning("delivery_cmd is malformed; cannot deliver nudge")
         return
@@ -523,7 +552,130 @@ def send_nudge(entry, text):
         logging.warning("nudge command could not start")
 
 
-def handle_wake(source_ip, name, entry, test=False):
+# Per-event instructions for a Confucius wake. The receiving agent may know
+# nothing about Confucius, so each prompt spells out exactly what happened
+# and the steps to take, with API paths only: no complete links, no secrets.
+CONFUCIUS_EVENT_STEPS = {
+    "confucius.decide": (
+        "What happened: the owner answered your ticket's question(s).",
+        "1. Fetch the ticket: GET /api/cards/{ticket_id}.",
+        "2. Poll GET /api/decisions and find decision_id above. Read every "
+        "answer's displayLabel and value; a Custom answer's message is in "
+        "those fields, never report a bare \"Custom\".",
+        "3. Do the work the answer calls for. Processing the same "
+        "decision_id twice must be a no-op.",
+        "4. Ack delivery: POST /api/decisions/{decision_id}/ack.",
+        "5. Close the loop on the ticket: POST /api/cards/{ticket_id}/done "
+        "{detail} when finished, or PATCH it with follow-up questions if you "
+        "need more from the owner.",
+        "6. Tell the owner in this thread what they chose and what you did.",
+    ),
+    "confucius.chat": (
+        "What happened: the owner sent a chat message on your ticket.",
+        "1. Fetch the ticket: GET /api/cards/{ticket_id}. Read the latest "
+        "owner message in its chat array.",
+        "2. Do what it asks, or answer the question. If the discussion "
+        "changes the ticket's facts, PATCH the ticket to match.",
+        "3. Reply on the ticket: POST /api/cards/{ticket_id}/chat {body}.",
+        "4. Do not close the ticket unless the owner asked or the work is "
+        "done. Tell the owner in this thread what you replied or did.",
+    ),
+    "confucius.dismissed": (
+        "What happened: the owner dismissed your ticket without answering.",
+        "1. Fetch the ticket: GET /api/cards/{ticket_id}. Read the "
+        "dismissal reason in its decision note / history.",
+        "2. Poll GET /api/decisions and ack the dismissal round: "
+        "POST /api/decisions/{decision_id}/ack.",
+        "3. Stop the work the ticket asked about. Do not reopen it or push "
+        "a duplicate; a genuinely new need gets a new ticket.",
+        "4. Tell the owner in this thread that you saw the dismissal and "
+        "why, if they gave a reason.",
+    ),
+    "confucius.status_check": (
+        "What happened: the owner pressed the status-check / recalculate "
+        "button on your ticket. They want its facts refreshed, nothing else.",
+        "1. Fetch the ticket: GET /api/cards/{ticket_id}.",
+        "2. Re-verify every fact on it against its real source (the work, "
+        "the calendar, the numbers), not against the ticket itself.",
+        "3. If anything changed, PATCH /api/cards/{ticket_id} with the "
+        "corrected summary/components and a change_note saying what moved.",
+        "4. If everything is still accurate, PATCH only a change_note "
+        "recording that you checked and when, so the owner can see it is "
+        "current.",
+        "5. Do not answer its questions, ack anything, or close it: a "
+        "status check is a refresh, not a decision. Tell the owner in this "
+        "thread what changed, or that it is still current.",
+    ),
+    "confucius.test": (
+        "What happened: this is a test ping from Confucius Settings.",
+        "1. Verify the API leg: GET /api/me should return your agent.",
+        "2. If ticket_id looks like a real ticket, fetch it: "
+        "GET /api/cards/{ticket_id}, and poll GET /api/decisions. A 404 "
+        "on a synthetic test id is expected.",
+        "3. Take no ticket action: do not ack, answer, or close anything "
+        "for a test ping.",
+        "4. Tell the owner in this thread that the wake arrived and "
+        "whether the API calls succeeded.",
+    ),
+}
+
+CONFUCIUS_FALLBACK_STEPS = (
+    "What happened: an unrecognized Confucius event (see the type above).",
+    "1. Fetch the ticket if ticket_id is present: "
+    "GET /api/cards/{ticket_id}, and poll GET /api/decisions.",
+    "2. Read GET /api/guide for the manual before acting.",
+    "3. Act on what you find, ack any decision you process, and tell the "
+    "owner in this thread what happened. When in doubt, ask the owner "
+    "instead of closing anything.",
+)
+
+
+def confucius_prompt(name, entry, body):
+    """Prompt text for a Confucius wake ping.
+
+    Foolproof for an agent that knows nothing about Confucius: what
+    happened, numbered steps for that event type, and where the API base
+    and token live. Paths only, never complete links; the token and base
+    URL stay in the config file instead of the delivered thread."""
+    try:
+        payload = json.loads(body) if body else {}
+    except (ValueError, TypeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    event = payload.get("type") or "confucius.wake"
+    lines = ["confucius wake: %s" % event]
+    for label, key in (("ticket_id", "ticket_id"), ("decision_id", "decision_id"),
+                       ("source_agent", "source_agent"), ("title", "title"),
+                       ("status", "status")):
+        if payload.get(key):
+            lines.append("%s: %s" % (label, one_line(str(payload[key]), 200)))
+    lines.append("")
+    lines.extend(CONFUCIUS_EVENT_STEPS.get(event, CONFUCIUS_FALLBACK_STEPS))
+    lines.append("")
+    lines.append(
+        "API access: on the receiver host, read the %r entry in %s. Its "
+        "confucius_base field is the API base URL and its confucius_token "
+        "field is your agent API key; send it as an Authorization Bearer "
+        "header. The paths above hang off that base. Never print the token "
+        "or paste the base URL into chat. The wake secret that delivered "
+        "this ping is a different secret and will not authenticate to the "
+        "API. Full manual if you get stuck: GET /api/guide." % (name, _config_path()))
+    return "\n".join(lines)
+
+def handle_confucius_wake(source_ip, name, entry, body):
+    with _run_lock:
+        text = confucius_prompt(name, entry, body)
+        log_counts(entry, "confucius")
+        logging.info("confucius wake from %s for %s: sending prompt (%d chars)",
+                     source_ip, name, len(text))
+        send_nudge(entry, text)
+
+
+def handle_wake(source_ip, name, entry, test=False, body=b""):
+    if entry_app(entry) == "confucius":
+        handle_confucius_wake(source_ip, name, entry, body)
+        return
     """Run the digest for one wake and deliver per decide_nudge.
 
     A test wake (board UI test ping; see wake_is_test) is the exception
@@ -582,11 +734,16 @@ def load_config(path=None):
     for name, entry in entries.items():
         if not isinstance(entry, dict):
             raise SystemExit("receivers config entry %r is not an object" % name)
-        for field in REQUIRED_FIELDS:
+        app = entry_app(entry)
+        if app not in APPS:
+            raise SystemExit("receivers config entry %r has unknown app %r (want one of %s)"
+                             % (name, app, ", ".join(APPS)))
+        for field in REQUIRED_FIELDS_BY_APP[app]:
             if not isinstance(entry.get(field), str) or not entry[field]:
                 raise SystemExit("receivers config entry %r is missing required field %s" % (name, field))
         for field in ("board_base", "board_key", "digest_config", "digest_log",
-                      "fallback_message", "wake_header"):
+                      "fallback_message", "wake_header", "app", "session_id",
+                      "confucius_base", "confucius_token", "digest_self"):
             if entry.get(field) is not None and not isinstance(entry[field], str):
                 raise SystemExit("receivers config entry %r field %s must be a string" % (name, field))
         for field in ("digest_deferred_channels", "digest_quiet_authors"):
@@ -658,7 +815,23 @@ def current_entries(server):
 
 
 def wake_header(entry):
-    return entry.get("wake_header") or os.environ.get("WAKE_HEADER", "X-Agent-Hub-Wake-Key")
+    if entry.get("wake_header"):
+        return entry["wake_header"]
+    if entry_app(entry) == "confucius":
+        return DEFAULT_WAKE_HEADERS["confucius"]
+    return os.environ.get("WAKE_HEADER", DEFAULT_WAKE_HEADERS["no-carrier"])
+
+
+def _presented_secrets(entry, get_header):
+    """Secret values a wake presents for this entry: its wake header,
+    plus (confucius only) an Authorization: Bearer token, which is how
+    Confucius also sends its wake secret."""
+    values = [get_header(wake_header(entry))]
+    if entry_app(entry) == "confucius":
+        auth = get_header("Authorization") or ""
+        if isinstance(auth, str) and auth.lower().startswith("bearer "):
+            values.append(auth[7:].strip())
+    return [v for v in values if isinstance(v, str) and v]
 
 
 def fallback_message(entry):
@@ -676,13 +849,14 @@ def match_entry(entries, path, get_header):
         return None, None, "notfound"
     hits = []
     for name, entry in entries.items():
-        got = get_header(wake_header(entry))
         secret = entry.get("wake_secret")
+        if not isinstance(secret, str) or not secret:
+            continue
         # compare_digest rejects non-ASCII str; encode both sides so any
         # header value is a clean mismatch instead of a TypeError.
-        if got and isinstance(got, str) and isinstance(secret, str) \
-                and hmac.compare_digest(got.encode("utf-8", "surrogatepass"),
-                                        secret.encode("utf-8", "surrogatepass")):
+        if any(hmac.compare_digest(got.encode("utf-8", "surrogatepass"),
+                                   secret.encode("utf-8", "surrogatepass"))
+               for got in _presented_secrets(entry, get_header)):
             hits.append((name, entry))
     if len(hits) == 1:
         return hits[0][0], hits[0][1], "ok"
@@ -762,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         logging.info("wake ACCEPTED from %s for %s", self.client_address[0], name)
         threading.Thread(target=handle_wake,
-                         args=(self.client_address[0], name, entry, wake_is_test(body)),
+                         args=(self.client_address[0], name, entry, wake_is_test(body), body),
                          daemon=True).start()
         self._json(200, {"ok": True})
 
@@ -801,6 +975,9 @@ def digest_once(argv):
         entry = next(iter(entries.values()))
     else:
         print("multiple receiver entries; specify --entry", file=sys.stderr)
+        return 3
+    if entry_app(entry) == "confucius":
+        print("confucius entries are wake-prompt only; --digest is the board digest", file=sys.stderr)
         return 3
     with _run_lock:
         try:
