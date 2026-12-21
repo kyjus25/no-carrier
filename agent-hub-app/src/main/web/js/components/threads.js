@@ -84,6 +84,12 @@ export const threadsMethods = {
       if (!tid) { this._deepLinkKey = null; if (this.openThreadId) { this.openThreadId = null; this.mobileView = "topics"; } return; }
       const topic = this.records[tid];
       if (topic && !topic.parentMessageId && !topic.threadId) {
+        // A Catch-up root from another channel retained in records must open in its own
+        // channel (same routing as openCatchUpThread), not in the channel in the URL.
+        if (topic.channelId && String(topic.channelId) !== String(this.channelId)) {
+          this.$router.replace("/channels/" + this.channelSlugOf(topic.channelId) + "?thread=" + encodeURIComponent(tid) + (mid ? "&message=" + encodeURIComponent(mid) : ""));
+          return;
+        }
         // Landing on an archived thread (refresh/deep link) implies archived
         // topics should be shown, or the open row would vanish from the list.
         if (this.isArchivedTopic(tid)) this.showArchivedTopics = true;

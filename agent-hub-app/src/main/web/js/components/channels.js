@@ -202,7 +202,7 @@ export const channelsMethods = {
     restoreChannelCursor(id) {
       let best = null;
       for (const m of Object.values(this.records)) {
-        if (!m) continue;
+        if (!m || m.channelId !== id) continue;
         if (!best || compareMessagesDesc(m, best) < 0) {
           best = m;
         }
@@ -231,6 +231,7 @@ export const channelsMethods = {
     syncCache(id) {
       if (!id || this.channelId !== id) return;
       const latest = Object.values(this.records)
+        .filter((m) => m.channelId === id)
         .sort(compareMessagesDesc)
         .slice(0, 100);
       this.messageCache.set(id, latest);
@@ -246,7 +247,10 @@ export const channelsMethods = {
       return index;
     },
     roots() {
-      return this._threadIndex().roots;
+      // records also holds cross-channel roots ingested by Catch-up; only the open
+      // channel's roots are topics here.
+      return this._threadIndex().roots
+        .filter((m) => !this.channelId || m.channelId === this.channelId);
     },
     replyCount(id) {
       const entry = this._threadIndex().byThread.get(id);

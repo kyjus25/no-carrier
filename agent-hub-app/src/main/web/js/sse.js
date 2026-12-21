@@ -295,6 +295,7 @@ export const sseMethods = {
       // channel that was open when it was sent.
       const channelId = msg.channelId ? String(msg.channelId) : (this.channelId ? String(this.channelId) : null);
       if (!channelId) return;
+      if (!msg.channelId) msg.channelId = channelId;
       this.noteChannelCursor(channelId, [msg]);
       // The message event carries the full DTO, so unread badges update locally
       // from it; the server's following unread hint needs no REST re-read.
