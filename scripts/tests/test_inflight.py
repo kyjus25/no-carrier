@@ -31,10 +31,13 @@ def msg(mid):
             "threadId": None}
 
 
-def build(inflight, now, messages):
-    return receiver.build({"cosmo": messages}, NAMES, "muse-id", {},
-                          watched=frozenset({"cosmo"}),
-                          inflight=inflight, now=now)
+def build(inflight, now, messages, self_id="muse-id", record=True):
+    text, stats = receiver.build({"cosmo": messages}, NAMES, self_id, {},
+                                 watched=frozenset({"cosmo"}),
+                                 inflight=inflight, now=now)
+    if record and text:
+        receiver.record_inflight(stats, inflight=inflight, now=now)
+    return text, stats
 
 
 class InflightTests(unittest.TestCase):
@@ -65,6 +68,22 @@ class InflightTests(unittest.TestCase):
         build(inflight, 1000.0, [msg("m1")])
         build(inflight, 1010.0, [])  # marked read: gone from unread
         self.assertEqual(inflight, {})
+
+    def test_other_agent_digest_does_not_evict(self):
+        inflight = {}
+        build(inflight, 1000.0, [msg("m1")], self_id="muse-id")
+        # Agent B digest with a disjoint unread set must not evict A.
+        build(inflight, 1010.0, [msg("m2")], self_id="other-id")
+        text, stats = build(inflight, 1020.0, [msg("m1")], self_id="muse-id")
+        self.assertEqual(text, "")
+        self.assertEqual(stats["suppressed"], 1)
+
+    def test_failed_delivery_not_recorded(self):
+        inflight = {}
+        text, _ = build(inflight, 1000.0, [msg("m1")], record=False)
+        self.assertIn("m1", text)
+        text, _ = build(inflight, 1010.0, [msg("m1")], record=False)
+        self.assertIn("m1", text)
 
     def test_no_inflight_no_suppression(self):
         text, _ = receiver.build({"cosmo": [msg("m1")]}, NAMES, "muse-id",

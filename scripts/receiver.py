@@ -388,9 +388,12 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
         if now is None:
             now = time.monotonic()
         unread_ids = {(self_id, d[1].get("id")) for d in decisions}
-        for msg_id in [i for i, exp in inflight.items()
-                       if exp <= now or i not in unread_ids]:
-            del inflight[msg_id]
+        # Prune expired entries for every agent, but unread-set eviction
+        # only for this agent: another entry's unread set says nothing
+        # about this agent's in-flight ids.
+        for key in [k for k, exp in inflight.items()
+                    if exp <= now or (k[0] == self_id and k not in unread_ids)]:
+            del inflight[key]
         fresh = [item for item in relevant_items
                  if (self_id, item[1].get("id")) not in inflight]
         stats["suppressed"] = len(relevant_items) - len(fresh)
@@ -406,13 +409,20 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
             break
         shown = trial
     text = render(shown, names, len(relevant_items) - len(shown))
-    if inflight is not None:
-        expiry = (now if now is not None else time.monotonic()) + INFLIGHT_TTL_SECONDS
-        for _slug, message, _reason in shown:
-            if message.get("id"):
-                inflight[(self_id, message["id"])] = expiry
+    # Recording happens in record_inflight after successful delivery, so
+    # a failed send does not suppress ids nobody saw.
+    stats["shown_ids"] = [m["id"] for _slug, m, _reason in shown if m.get("id")]
+    stats["self_id"] = self_id
     stats["shown"], stats["bytes"] = len(shown), len(text.encode("utf-8"))
     return text, stats
+
+
+def record_inflight(stats, inflight=None, now=None):
+    if inflight is None:
+        inflight = _inflight
+    expiry = (now if now is not None else time.monotonic()) + INFLIGHT_TTL_SECONDS
+    for msg_id in stats.get("shown_ids") or []:
+        inflight[(stats.get("self_id"), msg_id)] = expiry
 
 
 def digest_for_board(board):
@@ -554,26 +564,28 @@ def send_nudge(entry, text):
     template = entry.get("delivery_cmd", "")
     if not template:
         logging.warning("delivery_cmd is not set for entry; cannot deliver nudge")
-        return
+        return False
     try:
         session_id = entry.get("session_id") or ""
         argv = [token.replace("{session_id}", session_id).replace("{text}", text)
                 for token in shlex.split(template)]
     except ValueError:
         logging.warning("delivery_cmd is malformed; cannot deliver nudge")
-        return
+        return False
     if not argv:
         logging.warning("delivery_cmd is empty; cannot deliver nudge")
-        return
+        return False
     try:
         proc = subprocess.run(argv, input=text, capture_output=True, text=True,
                               timeout=_seconds("SEND_TIMEOUT_SECONDS", 30))
         logging.info("nudge rc=%s stdout=%r stderr=%r", proc.returncode,
                      (proc.stdout or "").strip()[-300:], (proc.stderr or "").strip()[-300:])
+        return proc.returncode == 0
     except subprocess.TimeoutExpired:
         logging.warning("nudge timed out after %ss", _seconds("SEND_TIMEOUT_SECONDS", 30))
     except OSError:
         logging.warning("nudge command could not start")
+    return False
 
 
 # Per-event instructions for a Confucius wake. The receiving agent may know
@@ -740,7 +752,8 @@ def handle_wake(source_ip, name, entry, test=False, body=b""):
             logging.info("wake from %s for %s: test ping; sending test confirmation", source_ip, name)
         else:
             logging.info("wake from %s for %s: sending digest (%d chars)", source_ip, name, len(nudge))
-        send_nudge(entry, nudge)
+        if send_nudge(entry, nudge) and returncode == 0:
+            record_inflight(stats)
 
 
 # --------------------------------------------------------------------- config
