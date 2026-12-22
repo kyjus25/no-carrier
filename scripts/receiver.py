@@ -76,7 +76,13 @@ The board owns unread state (/api/v1/agents/me/unread); there is no local
 watermark, so a failed delivery loses nothing: the next wake re-lists the
 same unread messages until the agent marks them read. Digest runs are
 serialized (the core reads its policy from env set per entry, restored
-afterwards). Run under the host service manager (OpenRC on Alpine) as the
+afterwards). Presented message ids are recorded in a persisted TTL
+in-flight set (per entry, default 600s): a second digest landing while
+the first turn is still running suppresses ids already presented, so the
+same unread set is not re-presented. An id is released once it leaves
+the unread set (the agent marked it read) or its TTL expires, so a
+failed delivery is re-presented rather than lost. State-file errors
+never suppress: a corrupt or unreadable file is treated as empty. Run under the host service manager (OpenRC on Alpine) as the
 account that can run the delivery commands; HOST defaults to all interfaces (0.0.0.0);
 set HOST=127.0.0.1 for loopback-only, or pin HOST to the LAN address and point each
 agent's proxy host at HOST:PORT (wakes POST to /).
@@ -85,6 +91,7 @@ Endpoints: GET /health; POST /, routed by matching wake secret;
 anything else 404.
 """
 import hashlib
+import fcntl
 import hmac
 import json
 import logging
@@ -125,6 +132,7 @@ MAX_MESSAGES, MAX_BYTES, BODY_CHARS = 20, 6 * 1024, 500
 PAGE, TOTAL_SECONDS, HTTP_TIMEOUT = 100, 20.0, 5.0
 MAX_PAGES = 50  # thread-history pages per channel, same bound as the board's participant lookup
 MAX_WAKE_BODY = 64 * 1024  # wake POST bodies are small metadata JSON; cap the read before key checks
+INFLIGHT_TTL_SECONDS = 600  # how long a presented message id stays suppressed (per-entry override)
 _ENV_KEYS = ("DIGEST_SELF", "DIGEST_LOG", "DIGEST_CONFIG", "DIGEST_DISABLE",
              "DIGEST_DEFERRED", "DIGEST_QUIET_AUTHORS",
              "NO_CARRIER_BASE", "NO_CARRIER_KEY", "BOARD_URL", "BOARD_TOKEN")
@@ -259,6 +267,109 @@ def thread_root(message):
     return message.get("threadId") or message.get("parentMessageId") or message.get("id")
 
 
+# ------------------------------------------------------------- in-flight set
+def _load_inflight(path):
+    """{message id: expiry epoch} from the state file; {} on any error."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: float(value) for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool)}
+
+
+def _save_inflight(path, state):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def _inflight_locked(path, fn):
+    """Run fn(state) under an exclusive flock on <path>.lock.
+
+    fn returns (result, new_state); new_state None leaves the file alone.
+    OSError propagates to the caller, which must fail open (no suppression)."""
+    lock_path = path + ".lock"
+    parent = os.path.dirname(lock_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(lock_path, "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            result, new_state = fn(_load_inflight(path))
+            if new_state is not None:
+                _save_inflight(path, new_state)
+            return result
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+class Inflight:
+    """Persisted TTL set of message ids already presented by a digest.
+
+    One-shot --digest processes have no memory between wakes, so the set
+    lives in a JSON file guarded by an flock. An id suppresses while it
+    is still in the board's unread set and its TTL has not expired; once
+    the id leaves the unread set (the agent marked it read) or the TTL
+    expires, it is presented again. State-file errors never suppress."""
+
+    def __init__(self, path, ttl_seconds):
+        self._path = path
+        self._ttl = ttl_seconds
+
+    def active(self, unread_ids, now=None):
+        """Ids still suppressing: unexpired and still in the unread set."""
+        now = time.time() if now is None else now
+
+        def prune(state):
+            kept = {key: value for key, value in state.items() if value > now and key in unread_ids}
+            return kept, kept
+
+        try:
+            return _inflight_locked(self._path, prune)
+        except OSError:
+            return {}
+
+    def record(self, ids, now=None):
+        """Mark ids as presented, expiring ttl_seconds from now."""
+        now = time.time() if now is None else now
+        expiry = now + self._ttl
+
+        def add(state):
+            for message_id in ids:
+                state[message_id] = expiry
+            return None, state
+
+        try:
+            _inflight_locked(self._path, add)
+        except OSError:
+            pass
+
+
+def inflight_state_path(entry):
+    if entry.get("digest_inflight_state"):
+        return entry["digest_inflight_state"]
+    return os.path.join(os.path.expanduser("~/.config/no-carrier"),
+                        "inflight-%s.json" % entry["digest_self"])
+
+
+def inflight_for_entry(entry):
+    """The entry's Inflight store, or None when the set is disabled."""
+    if entry.get("digest_inflight_disable"):
+        return None
+    return Inflight(inflight_state_path(entry),
+                    entry.get("digest_inflight_ttl_seconds", INFLIGHT_TTL_SECONDS))
+
+
 def self_threads(board, slug, new_messages, self_id, cache=None):
     """{thread root id: time of self's latest post there} from channel history plus the new messages.
 
@@ -368,7 +479,7 @@ def render(shown, names, overflow):
 
 
 def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), deferred=None, quiet=None,
-          inflight=None, now=None):
+          inflight=None, now=None, inflight_ids=frozenset()):
     mention_re = mention_pattern()
     if deferred is None:
         deferred = deferred_channels()
@@ -377,13 +488,15 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
     decisions = []
     for slug, messages in per_channel.items():
         for message in messages:
+            if message.get("id") in inflight_ids:
+                continue  # already presented by an earlier digest; still unread, do not re-present
             relevant, reason = classify(message, slug, names, self_id,
                                          threads_by_channel.get(slug), mention_re, watched, deferred, quiet)
             decisions.append((slug, message, relevant, reason))
     decisions.sort(key=lambda d: ts_key(d[1]["createdAt"]))
     relevant_items = [(s, m, r) for s, m, ok, r in decisions if ok]
     stats = {"channels": len([c for c in per_channel.values() if c]),
-             "new": len(decisions), "relevant": len(relevant_items)}
+             "new": len(decisions), "relevant": len(relevant_items), "shown_ids": []}
     if inflight is not None:
         if now is None:
             now = time.monotonic()
@@ -425,7 +538,7 @@ def record_inflight(stats, inflight=None, now=None):
         inflight[(stats.get("self_id"), msg_id)] = expiry
 
 
-def digest_for_board(board):
+def digest_for_board(board, inflight=None):
     agents = as_list(board.get("/api/v1/agents"), "agents")
     names = {}
     self_id = None
@@ -463,7 +576,14 @@ def digest_for_board(board):
     for slug, messages in per_channel.items():
         if any(m.get("authorAgentId") != self_id for m in messages):
             threads_by_channel[slug] = self_threads(board, slug, messages, self_id, history_cache)
-    return build(per_channel, names, self_id, threads_by_channel, watched, inflight=_inflight)
+    inflight_ids = frozenset()
+    if inflight is not None:
+        inflight_ids = inflight.active({m.get("id") for messages in per_channel.values() for m in messages})
+    text, stats = build(per_channel, names, self_id, threads_by_channel, watched,
+                        inflight=_inflight, inflight_ids=inflight_ids)
+    if inflight is not None and stats.get("shown_ids"):
+        inflight.record(stats["shown_ids"])
+    return text, stats
 
 
 def log_counts(entry, outcome, stats=None):
@@ -531,8 +651,12 @@ def digest_env(entry):
     return env
 
 
-def run_digest(entry):
-    """Run the digest core for one entry (caller holds _run_lock); return (text, stats)."""
+def run_digest(entry, inflight=None):
+    """Run the digest core for one entry (caller holds _run_lock); return (text, stats).
+
+    inflight is the persisted one-shot store, passed only by digest_once:
+    the long-lived server records after successful delivery via
+    record_inflight instead, so it must not record here."""
     child = digest_env(entry)
     saved = {k: os.environ.get(k) for k in _ENV_KEYS}
     try:
@@ -543,7 +667,8 @@ def run_digest(entry):
                 os.environ.pop(key, None)
         if entry.get("digest_disable"):
             raise DigestError("disabled")
-        return digest_for_board(board_for_entry(entry, time.monotonic() + TOTAL_SECONDS))
+        return digest_for_board(board_for_entry(entry, time.monotonic() + TOTAL_SECONDS),
+                                inflight)
     finally:
         for key, value in saved.items():
             if value is None:
@@ -784,11 +909,18 @@ def load_config(path=None):
                 raise SystemExit("receivers config entry %r is missing required field %s" % (name, field))
         for field in ("board_base", "board_key", "digest_config", "digest_log",
                       "fallback_message", "wake_header", "app", "session_id",
-                      "confucius_base", "confucius_token", "digest_self"):
+                      "confucius_base", "confucius_token", "digest_self",
+                      "digest_inflight_state"):
             if entry.get(field) is not None and not isinstance(entry[field], str):
                 raise SystemExit("receivers config entry %r field %s must be a string" % (name, field))
         if "{session_id}" in entry["delivery_cmd"] and not entry.get("session_id"):
             raise SystemExit("receivers config entry %r delivery_cmd uses {session_id} but session_id is not set" % name)
+        ttl = entry.get("digest_inflight_ttl_seconds")
+        if ttl is not None and (not isinstance(ttl, (int, float)) or isinstance(ttl, bool) or ttl <= 0):
+            raise SystemExit("receivers config entry %r field digest_inflight_ttl_seconds must be a positive number"
+                             % name)
+        if entry.get("digest_inflight_disable") is not None and not isinstance(entry["digest_inflight_disable"], bool):
+            raise SystemExit("receivers config entry %r field digest_inflight_disable must be a boolean" % name)
         for field in ("digest_deferred_channels", "digest_quiet_authors"):
             value = entry.get(field)
             if value is None or isinstance(value, str):
@@ -1024,7 +1156,7 @@ def digest_once(argv):
         return 3
     with _run_lock:
         try:
-            text, stats = run_digest(entry)
+            text, stats = run_digest(entry, inflight_for_entry(entry))
         except DigestError as exc:
             log_counts(entry, "error:" + str(exc))
             print("digest error: " + str(exc), file=sys.stderr)

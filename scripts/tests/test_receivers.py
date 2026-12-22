@@ -502,6 +502,83 @@ class ReceiverGlueTests(EnvTestCase):
                 with self.assertRaises(receiver.DigestError):
                     receiver.digest_for_board(FakeBoard(me=me))
 
+    def test_inflight_suppresses_until_read_or_ttl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            self.assertEqual({}, store.active({"m1"}, now=1000.0))
+            store.record(["m1"], now=1000.0)
+            self.assertEqual({"m1": 1600.0}, store.active({"m1"}, now=1001.0))
+            # Still unread but TTL expired: presented again.
+            self.assertEqual({}, store.active({"m1"}, now=1600.0))
+            store.record(["m1"], now=2000.0)
+            # Left the unread set (marked read): pruned, not suppressing.
+            self.assertEqual({}, store.active(set(), now=2001.0))
+            self.assertEqual({}, store.active({"m1"}, now=2001.0))
+
+    def test_inflight_fails_open_on_bad_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "inflight.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            store = receiver.Inflight(path, ttl_seconds=600)
+            self.assertEqual({}, store.active({"m1"}))
+            # An unwritable state path must never raise out of record().
+            blocker = os.path.join(tmp, "blocker")
+            with open(blocker, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            receiver.Inflight(os.path.join(blocker, "inflight.json"), 600).record(["m1"])
+
+    def test_digest_for_board_inflight_suppresses_second_wake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inflight = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            board = FakeBoard(payload={"channels": [{
+                "slug": "general", "hasMore": False,
+                "messages": [message("m1", "2026-12-09T17:00:00Z", body="@muse hi")],
+            }]})
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertIn("msg m1", text)
+            self.assertEqual(["m1"], stats["shown_ids"])
+            # Second wake before mark_read: same unread set, suppressed.
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertEqual("", text)
+            self.assertEqual(0, stats["relevant"])
+            # m1 marked read, a new message arrives: only the new one shows.
+            board.payload = {"channels": [{
+                "slug": "general", "hasMore": False,
+                "messages": [message("m2", "2026-12-09T17:05:00Z", body="@muse again")],
+            }]}
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertIn("msg m2", text)
+            self.assertNotIn("msg m1", text)
+
+    def test_inflight_for_entry_defaults_and_disable(self):
+        self.assertIsNone(receiver.inflight_for_entry(self.entry(digest_inflight_disable=True)))
+        store = receiver.inflight_for_entry(self.entry())
+        self.assertEqual(receiver.INFLIGHT_TTL_SECONDS, store._ttl)
+        self.assertTrue(store._path.endswith("inflight-muse.json"))
+        custom = receiver.inflight_for_entry(self.entry(digest_inflight_state="/tmp/x.json",
+                                                        digest_inflight_ttl_seconds=60))
+        self.assertEqual("/tmp/x.json", custom._path)
+        self.assertEqual(60, custom._ttl)
+
+    def test_load_config_validates_inflight_fields(self):
+        for field, bad in (("digest_inflight_ttl_seconds", 0),
+                           ("digest_inflight_ttl_seconds", -1),
+                           ("digest_inflight_ttl_seconds", "600"),
+                           ("digest_inflight_ttl_seconds", True),
+                           ("digest_inflight_disable", "yes"),
+                           ("digest_inflight_state", 42)):
+            with self.subTest(field=field, bad=bad):
+                entry = self.entry()
+                entry[field] = bad
+                with self.assertRaises(SystemExit):
+                    receiver.load_config(self.write_config({"muse": entry}))
+        entries = receiver.load_config(self.write_config({
+            "muse": self.entry(digest_inflight_ttl_seconds=300,
+                               digest_inflight_state="/tmp/inflight.json",
+                               digest_inflight_disable=False)}))
+        self.assertEqual(300, entries["muse"]["digest_inflight_ttl_seconds"])
+
     def test_handle_wake_delivers_digest_fallback_and_silence(self):
         entry = self.entry(digest_log="")
         with mock.patch.object(receiver, "run_digest", return_value=("digest text", {"relevant": 1})), \
