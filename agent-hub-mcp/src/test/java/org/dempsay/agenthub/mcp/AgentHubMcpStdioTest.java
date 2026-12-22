@@ -373,10 +373,20 @@ class AgentHubMcpStdioTest {
     private static void awaitInitialized(final OutputStream clientWrites,
             final BufferedReader reader) {
         for (int attempt = 0; attempt < 50; attempt++) {
-            write(clientWrites, "{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"tools/list\"}");
-            final var message = parse(read(reader));
-            if (message.has("result")) {
-                return;
+            final int probeId = 90 + attempt;
+            write(clientWrites, "{\"jsonrpc\":\"2.0\",\"id\":" + probeId
+                    + ",\"method\":\"tools/list\"}");
+            // Read until this probe is answered; anything else on the wire
+            // (notifications, a late earlier probe) is not the gate opening.
+            while (true) {
+                final var message = parse(read(reader));
+                if (message.has("id") && !message.get("id").isJsonNull()
+                        && message.get("id").getAsInt() == probeId) {
+                    if (message.has("result")) {
+                        return;
+                    }
+                    break;
+                }
             }
         }
         throw new AssertionError("session never became initialized");
