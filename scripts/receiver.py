@@ -131,6 +131,13 @@ _ENV_KEYS = ("DIGEST_SELF", "DIGEST_LOG", "DIGEST_CONFIG", "DIGEST_DISABLE",
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 _run_lock = threading.Lock()
+# In-flight presented message ids -> monotonic expiry. A digest is
+# read-only and mark_read happens after the model turn, so without
+# this a second wake during a long turn re-presents the same ids.
+# Entries expire (fail-closed re-presentation) and are dropped once
+# an id leaves the unread set, which is the observable mark_read.
+INFLIGHT_TTL_SECONDS = 600
+_inflight = {}
 
 
 def _seconds(name, default):
@@ -360,7 +367,8 @@ def render(shown, names, overflow):
     return "\n".join(lines)
 
 
-def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), deferred=None, quiet=None):
+def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), deferred=None, quiet=None,
+          inflight=None, now=None):
     mention_re = mention_pattern()
     if deferred is None:
         deferred = deferred_channels()
@@ -376,6 +384,17 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
     relevant_items = [(s, m, r) for s, m, ok, r in decisions if ok]
     stats = {"channels": len([c for c in per_channel.values() if c]),
              "new": len(decisions), "relevant": len(relevant_items)}
+    if inflight is not None:
+        if now is None:
+            now = time.monotonic()
+        unread_ids = {(self_id, d[1].get("id")) for d in decisions}
+        for msg_id in [i for i, exp in inflight.items()
+                       if exp <= now or i not in unread_ids]:
+            del inflight[msg_id]
+        fresh = [item for item in relevant_items
+                 if (self_id, item[1].get("id")) not in inflight]
+        stats["suppressed"] = len(relevant_items) - len(fresh)
+        relevant_items = fresh
     if not relevant_items:
         return "", stats
     shown = []
@@ -387,6 +406,11 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
             break
         shown = trial
     text = render(shown, names, len(relevant_items) - len(shown))
+    if inflight is not None:
+        expiry = (now if now is not None else time.monotonic()) + INFLIGHT_TTL_SECONDS
+        for _slug, message, _reason in shown:
+            if message.get("id"):
+                inflight[(self_id, message["id"])] = expiry
     stats["shown"], stats["bytes"] = len(shown), len(text.encode("utf-8"))
     return text, stats
 
@@ -429,7 +453,7 @@ def digest_for_board(board):
     for slug, messages in per_channel.items():
         if any(m.get("authorAgentId") != self_id for m in messages):
             threads_by_channel[slug] = self_threads(board, slug, messages, self_id, history_cache)
-    return build(per_channel, names, self_id, threads_by_channel, watched)
+    return build(per_channel, names, self_id, threads_by_channel, watched, inflight=_inflight)
 
 
 def log_counts(entry, outcome, stats=None):

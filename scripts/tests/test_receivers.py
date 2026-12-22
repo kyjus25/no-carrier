@@ -74,6 +74,7 @@ class FakeBoard:
 
 class EnvTestCase(unittest.TestCase):
     def setUp(self):
+        receiver._inflight.clear()
         self._saved_env = dict(os.environ)
         for key in list(os.environ):
             if key.startswith(("DIGEST_", "NO_CARRIER_", "BOARD_", "RECEIVER_")):
