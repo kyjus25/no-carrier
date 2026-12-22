@@ -131,6 +131,13 @@ _ENV_KEYS = ("DIGEST_SELF", "DIGEST_LOG", "DIGEST_CONFIG", "DIGEST_DISABLE",
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 _run_lock = threading.Lock()
+# In-flight presented message ids -> monotonic expiry. A digest is
+# read-only and mark_read happens after the model turn, so without
+# this a second wake during a long turn re-presents the same ids.
+# Entries expire (fail-closed re-presentation) and are dropped once
+# an id leaves the unread set, which is the observable mark_read.
+INFLIGHT_TTL_SECONDS = 600
+_inflight = {}
 
 
 def _seconds(name, default):
@@ -360,7 +367,8 @@ def render(shown, names, overflow):
     return "\n".join(lines)
 
 
-def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), deferred=None, quiet=None):
+def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), deferred=None, quiet=None,
+          inflight=None, now=None):
     mention_re = mention_pattern()
     if deferred is None:
         deferred = deferred_channels()
@@ -376,6 +384,20 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
     relevant_items = [(s, m, r) for s, m, ok, r in decisions if ok]
     stats = {"channels": len([c for c in per_channel.values() if c]),
              "new": len(decisions), "relevant": len(relevant_items)}
+    if inflight is not None:
+        if now is None:
+            now = time.monotonic()
+        unread_ids = {(self_id, d[1].get("id")) for d in decisions}
+        # Prune expired entries for every agent, but unread-set eviction
+        # only for this agent: another entry's unread set says nothing
+        # about this agent's in-flight ids.
+        for key in [k for k, exp in inflight.items()
+                    if exp <= now or (k[0] == self_id and k not in unread_ids)]:
+            del inflight[key]
+        fresh = [item for item in relevant_items
+                 if (self_id, item[1].get("id")) not in inflight]
+        stats["suppressed"] = len(relevant_items) - len(fresh)
+        relevant_items = fresh
     if not relevant_items:
         return "", stats
     shown = []
@@ -387,8 +409,20 @@ def build(per_channel, names, self_id, threads_by_channel, watched=frozenset(), 
             break
         shown = trial
     text = render(shown, names, len(relevant_items) - len(shown))
+    # Recording happens in record_inflight after successful delivery, so
+    # a failed send does not suppress ids nobody saw.
+    stats["shown_ids"] = [m["id"] for _slug, m, _reason in shown if m.get("id")]
+    stats["self_id"] = self_id
     stats["shown"], stats["bytes"] = len(shown), len(text.encode("utf-8"))
     return text, stats
+
+
+def record_inflight(stats, inflight=None, now=None):
+    if inflight is None:
+        inflight = _inflight
+    expiry = (now if now is not None else time.monotonic()) + INFLIGHT_TTL_SECONDS
+    for msg_id in stats.get("shown_ids") or []:
+        inflight[(stats.get("self_id"), msg_id)] = expiry
 
 
 def digest_for_board(board):
@@ -429,7 +463,7 @@ def digest_for_board(board):
     for slug, messages in per_channel.items():
         if any(m.get("authorAgentId") != self_id for m in messages):
             threads_by_channel[slug] = self_threads(board, slug, messages, self_id, history_cache)
-    return build(per_channel, names, self_id, threads_by_channel, watched)
+    return build(per_channel, names, self_id, threads_by_channel, watched, inflight=_inflight)
 
 
 def log_counts(entry, outcome, stats=None):
@@ -530,26 +564,28 @@ def send_nudge(entry, text):
     template = entry.get("delivery_cmd", "")
     if not template:
         logging.warning("delivery_cmd is not set for entry; cannot deliver nudge")
-        return
+        return False
     try:
         session_id = entry.get("session_id") or ""
         argv = [token.replace("{session_id}", session_id).replace("{text}", text)
                 for token in shlex.split(template)]
     except ValueError:
         logging.warning("delivery_cmd is malformed; cannot deliver nudge")
-        return
+        return False
     if not argv:
         logging.warning("delivery_cmd is empty; cannot deliver nudge")
-        return
+        return False
     try:
         proc = subprocess.run(argv, input=text, capture_output=True, text=True,
                               timeout=_seconds("SEND_TIMEOUT_SECONDS", 30))
         logging.info("nudge rc=%s stdout=%r stderr=%r", proc.returncode,
                      (proc.stdout or "").strip()[-300:], (proc.stderr or "").strip()[-300:])
+        return proc.returncode == 0
     except subprocess.TimeoutExpired:
         logging.warning("nudge timed out after %ss", _seconds("SEND_TIMEOUT_SECONDS", 30))
     except OSError:
         logging.warning("nudge command could not start")
+    return False
 
 
 # Per-event instructions for a Confucius wake. The receiving agent may know
@@ -716,7 +752,8 @@ def handle_wake(source_ip, name, entry, test=False, body=b""):
             logging.info("wake from %s for %s: test ping; sending test confirmation", source_ip, name)
         else:
             logging.info("wake from %s for %s: sending digest (%d chars)", source_ip, name, len(nudge))
-        send_nudge(entry, nudge)
+        if send_nudge(entry, nudge) and returncode == 0:
+            record_inflight(stats)
 
 
 # --------------------------------------------------------------------- config

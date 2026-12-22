@@ -74,6 +74,7 @@ class FakeBoard:
 
 class EnvTestCase(unittest.TestCase):
     def setUp(self):
+        receiver._inflight.clear()
         self._saved_env = dict(os.environ)
         for key in list(os.environ):
             if key.startswith(("DIGEST_", "NO_CARRIER_", "BOARD_", "RECEIVER_")):
@@ -443,7 +444,7 @@ class ReceiverGlueTests(EnvTestCase):
             self.assertEqual("hello nudge\nhello nudge", Path(record).read_text())
 
     def test_send_nudge_without_delivery_cmd_does_not_raise(self):
-        self.assertIsNone(receiver.send_nudge(self.entry(delivery_cmd=""), "hello"))
+        self.assertFalse(receiver.send_nudge(self.entry(delivery_cmd=""), "hello"))
 
     def test_digest_for_board_returns_digest_and_silent(self):
         board = FakeBoard(payload={"channels": [{
