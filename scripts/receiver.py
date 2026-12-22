@@ -14,13 +14,17 @@ default ~/.config/no-carrier/receivers.json, mode 600 on the host):
       "confucius_base": "...",            (required for confucius entries)
       "confucius_token": "...",           (required for confucius entries; agent API token)
       "session_id": "...",                (optional; substituted for {session_id}
-                               in delivery_cmd, or passed to a harness preset's
-                               session flag to continue an existing session)
+                               in delivery_cmd, or passed via the harness
+                               preset's session flag, e.g. --resume for
+                               claude-code, --session for opencode)
       "delivery_cmd": "... {text}",       (required unless "harness" is set;
-                               overrides the harness preset when both are set)
-      "harness": "opencode",              (optional; built-in CLI delivery preset)
-      "harness_model": "...",             (optional; model flag value for the harness preset)
-      "harness_cwd": "...",               (optional; working directory for the delivery subprocess)
+                               when both are set, delivery_cmd wins)
+      "harness": "claude-code",           (optional; built-in CLI harness
+                               delivery preset: "claude-code" or "opencode")
+      "harness_model": "...",             (optional; passed via the harness
+                               preset's model flag, e.g. --model)
+      "harness_cwd": "/path/to/dir",      (optional; working directory passed
+                               to subprocess.run for delivery)
       "digest_log": "...",                (optional)
       "digest_deferred_channels": ["..."], (optional; channels held out of the
                                immediate digest except mentions/thread replies)
@@ -45,15 +49,16 @@ refused per wake (500) instead of routing by stale entries.
 Modes: HTTP server (default; for runtimes with no wake listener of
 their own, e.g. Muse) and --digest (one-shot for nanobot's wake-launch,
 same config entry and exit/stdout contract as the old digest script).
-The installer runs the HTTP server only while a muse entry is configured;
-a nanobot-only host never starts it, and a host with both kinds runs the
-server (for muse) alongside nanobot's one-shot wake-launch — one shared
-bin, every permutation.
+The installer runs the HTTP server only while a muse or harness entry
+is configured; a nanobot-only host never starts it, and a host with
+both kinds runs the server (for muse/harness) alongside nanobot's
+one-shot wake-launch — one shared bin, every permutation.
 
-    Runtime | Configured
-    --------+------------------------
-    Muse    | Yes (HTTP serving :28080)
-    Nanobot | Yes (digest configured)
+    Runtime    | Configured
+    -----------+------------------------
+    Muse       | Yes (HTTP serving :28080)
+    Claude Code| Yes (HTTP serving :28080)
+    Nanobot    | Yes (digest configured)
 
 Flow per wake (server mode): route by wake secret to an entry; the
 entry's app decides the prompt. A confucius entry turns the wake payload
@@ -68,18 +73,22 @@ board's wake settings, no model) -> deliver the digest, stay silent if
 nothing relevant, or deliver the fallback text on digest error. A board
 test ping (explicitly test-marked body) is the exception: it always
 delivers (digest if any, else a test confirmation).
-Delivery is the entry's delivery_cmd (an argv template: shlex-split,
-{session_id} and {text} substituted; text is also fed on stdin), or a
-built-in harness preset when delivery_cmd is omitted (with optional
-harness_model, session_id, and harness_cwd).
+Delivery uses the entry's delivery_cmd when set (an argv template: shlex-split,
+{session_id} and {text} replaced, with text also fed on stdin), or else expands
+a built-in harness preset (values passed as single argv tokens, never
+shell-joined; harness_cwd sets subprocess cwd when present).
 Examples, deployment config only:
-  Muse:     docker exec musegadget musegadget send-user-msg --session-id 046bc2f9-8b21-43c2-a848-0dd26af56594 {text}
-              (the same session UUID for every muse entry, so all nudges
-              land in one shared side chat, never the main chat)
-  Nanobot:  /path/to/nanobot-wake-launch {text}
-  OpenCode: harness="opencode" ->
-              opencode run [--model <harness_model>] [--session <session_id>] <text>
-              (with optional harness_cwd as subprocess working directory)
+  Muse:        docker exec musegadget musegadget send-user-msg --session-id 046bc2f9-8b21-43c2-a848-0dd26af56594 {text}
+                 (the same session UUID for every muse entry, so all nudges
+                 land in one shared side chat, never the main chat)
+  Nanobot:     /path/to/nanobot-wake-launch {text}
+  Claude Code: harness="claude-code" expands to:
+                 claude -p [--model=<harness_model>] [--resume=<session_id>] <text>
+                 (SEND_TIMEOUT_SECONDS env bounds each delivery subprocess,
+                 default 30s; a harness run is a full agent turn, so raise
+                 it for harness entries, e.g. SEND_TIMEOUT_SECONDS=600)
+  OpenCode:    harness="opencode" expands to:
+                 opencode run [--model <harness_model>] [--session <session_id>] <text>
 
 The board owns unread state (/api/v1/agents/me/unread); there is no local
 watermark, so a failed delivery loses nothing: the next wake re-lists the
@@ -133,14 +142,27 @@ REQUIRED_FIELDS_BY_APP = {
     "no-carrier": REQUIRED_FIELDS,
     "confucius": ("wake_secret", "delivery_cmd", "confucius_base", "confucius_token"),
 }
-# Built-in CLI delivery presets for coding-agent harnesses. Flags were
-# verified against the installed CLI --help on 2026-12-22.
-# For opencode, session_id is an existing OpenCode session ID passed via
-# --session to continue that session across wakes (omitted = fresh session).
+# Built-in CLI harness delivery presets. Flags verified against the installed
+# CLI --help on 2026-12-22:
+#   claude-code: `claude -p [--model=<model>] [--resume=<session_id>] <prompt>`
+#                where session_id is an existing Claude Code conversation/session
+#                ID to resume (omit to start a fresh non-interactive print run).
+#                Flags bind as single --flag=<v> tokens (flag_style "equals")
+#                so a dash-leading value can never parse as a separate flag
+#                (notably --resume, whose argument is optional).
+#   opencode:    `opencode run [--model <model>] [--session <session_id>] <prompt>`
+#                where session_id is an existing OpenCode session ID to
+#                continue across wakes (omitted = fresh session).
 HARNESS_PRESETS = {
     "opencode": {
         "argv": ["opencode", "run"],
         "session_flag": "--session",
+        "model_flag": "--model",
+    },
+    "claude-code": {
+        "argv": ["claude", "-p"],
+        "session_flag": "--resume",
+        "flag_style": "equals",
         "model_flag": "--model",
     },
 }
@@ -759,16 +781,18 @@ def decide_nudge(returncode, text, fallback):
 
 
 def delivery_argv(entry, text):
-    """Build the argv list for delivering `text`, or None if unconfigured/malformed.
+    """Resolve delivery command to an argv list, or None if unset/invalid.
 
     An explicit delivery_cmd template always wins (shlex-split with
-    {session_id} and {text} substitution). Otherwise, if entry["harness"]
-    matches a HARNESS_PRESETS entry, construct argv from the preset with
-    optional model/session flags and text passed as single argv tokens
-    (never shell-joined).
+    {session_id} and {text} substitution). Otherwise, a recognized
+    entry["harness"] expands from HARNESS_PRESETS with optional
+    harness_model and session_id passed as single argv tokens (never
+    shell-joined).
     """
-    template = entry.get("delivery_cmd") or ""
-    if isinstance(template, str) and template.strip():
+    template = entry.get("delivery_cmd")
+    if template is not None and not isinstance(template, str):
+        return None
+    if template and template.strip():
         try:
             session_id = entry.get("session_id") or ""
             argv = [token.replace("{session_id}", session_id).replace("{text}", text)
@@ -781,12 +805,19 @@ def delivery_argv(entry, text):
     if not preset:
         return None
     argv = list(preset["argv"])
-    harness_model = entry.get("harness_model")
-    if isinstance(harness_model, str) and harness_model and preset.get("model_flag"):
-        argv.extend([preset["model_flag"], harness_model])
+    equals = preset.get("flag_style") == "equals"
+    model = entry.get("harness_model")
+    if isinstance(model, str) and model and preset.get("model_flag"):
+        if equals:
+            argv.append("%s=%s" % (preset["model_flag"], model))
+        else:
+            argv.extend([preset["model_flag"], model])
     session_id = entry.get("session_id")
     if isinstance(session_id, str) and session_id and preset.get("session_flag"):
-        argv.extend([preset["session_flag"], session_id])
+        if equals:
+            argv.append("%s=%s" % (preset["session_flag"], session_id))
+        else:
+            argv.extend([preset["session_flag"], session_id])
     if text.startswith("-"):
         argv.append("--")  # dash-leading prompt must not parse as a CLI flag
     argv.append(text)
@@ -794,10 +825,10 @@ def delivery_argv(entry, text):
 
 
 def send_nudge(entry, text):
-    """Deliver via delivery_argv (delivery_cmd template or harness preset; text on stdin too)."""
+    """Deliver via the entry's delivery_cmd or harness preset (text on stdin too)."""
     argv = delivery_argv(entry, text)
     if not argv:
-        logging.warning("no valid delivery_cmd or harness preset for entry; cannot deliver nudge")
+        logging.warning("delivery_cmd/harness is unset, unknown, or malformed; cannot deliver nudge")
         return False
     try:
         proc = subprocess.run(argv, input=text, capture_output=True, text=True,
@@ -1007,11 +1038,11 @@ def load_config(path=None):
         for field in ("board_base", "board_key", "digest_config", "digest_log",
                       "fallback_message", "wake_header", "app", "session_id",
                       "confucius_base", "confucius_token", "digest_self",
-                      "digest_inflight_state", "delivery_cmd", "harness",
-                      "harness_model", "harness_cwd"):
+                      "digest_inflight_state",
+                      "delivery_cmd", "harness", "harness_model", "harness_cwd"):
             if entry.get(field) is not None and not isinstance(entry[field], str):
                 raise SystemExit("receivers config entry %r field %s must be a string" % (name, field))
-        harness = entry.get("harness")
+        harness = entry.get("harness") or ""
         if harness and harness not in HARNESS_PRESETS:
             raise SystemExit("receivers config entry %r has unknown harness %r (want one of %s)"
                              % (name, harness, ", ".join(sorted(HARNESS_PRESETS))))
