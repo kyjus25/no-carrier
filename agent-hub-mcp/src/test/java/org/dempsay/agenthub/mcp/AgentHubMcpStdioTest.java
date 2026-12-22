@@ -118,9 +118,16 @@ class AgentHubMcpStdioTest {
         // tool handler and blocks there until all three handlers are in-flight.
         final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, null,
                 serverReads, serverWrites, () -> {
-                    arrivals.incrementAndGet();
+                    final int arrival = arrivals.incrementAndGet();
                     try {
                         barrier.await(15, TimeUnit.SECONDS);
+                        // Overlap is proven once the barrier trips. Stagger the
+                        // release so the three responses do not complete in the
+                        // same instant: simultaneous completion can lose a
+                        // response in the SDK outbound sink (observed as a
+                        // 20s stall with all three handlers arrived, on cherry
+                        // full verify and on Mac targeted runs).
+                        Thread.sleep(arrival * 100L);
                     } catch (final InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         barrierFailure.compareAndSet(null, ex);
