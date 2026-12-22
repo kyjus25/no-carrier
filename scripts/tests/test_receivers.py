@@ -561,9 +561,17 @@ class ReceiverGlueTests(EnvTestCase):
         self.assertEqual("/tmp/x.json", custom._path)
         self.assertEqual(60, custom._ttl)
 
+    def test_inflight_state_path_sanitizes_digest_self(self):
+        path = receiver.inflight_state_path(self.entry(digest_self="../evil/x y"))
+        # Slashes are sanitized, so the state file stays in the config dir.
+        self.assertEqual(os.path.expanduser("~/.config/no-carrier"), os.path.dirname(path))
+        self.assertEqual("inflight-.._evil_x_y.json", os.path.basename(path))
+
     def test_load_config_validates_inflight_fields(self):
         for field, bad in (("digest_inflight_ttl_seconds", 0),
                            ("digest_inflight_ttl_seconds", -1),
+                           ("digest_inflight_ttl_seconds", float("inf")),
+                           ("digest_inflight_ttl_seconds", float("nan")),
                            ("digest_inflight_ttl_seconds", "600"),
                            ("digest_inflight_ttl_seconds", True),
                            ("digest_inflight_disable", "yes"),
@@ -589,6 +597,18 @@ class ReceiverGlueTests(EnvTestCase):
                 mock.patch.object(receiver, "send_nudge") as send_mock:
             receiver.handle_wake("127.0.0.1", "muse", entry)
             self.assertEqual(receiver.DEFAULT_FALLBACK, send_mock.call_args.args[1])
+
+    def test_handle_wake_records_inflight_only_after_successful_delivery(self):
+        entry = self.entry(digest_log="")
+        stats = {"shown_ids": ["m1"], "self_id": "agent-1"}
+        with mock.patch.object(receiver, "run_digest", return_value=("digest text", stats)), \
+                mock.patch.object(receiver, "send_nudge", return_value=False):
+            receiver.handle_wake("127.0.0.1", "muse", entry)
+        self.assertEqual({}, receiver._inflight)
+        with mock.patch.object(receiver, "run_digest", return_value=("digest text", stats)), \
+                mock.patch.object(receiver, "send_nudge", return_value=True):
+            receiver.handle_wake("127.0.0.1", "muse", entry)
+        self.assertIn(("agent-1", "m1"), receiver._inflight)
 
     def test_handle_wake_unexpected_error_delivers_fallback(self):
         # A malformed board payload used to raise KeyError/TypeError

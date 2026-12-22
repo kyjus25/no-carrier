@@ -95,6 +95,7 @@ import fcntl
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -320,7 +321,11 @@ class Inflight:
     lives in a JSON file guarded by an flock. An id suppresses while it
     is still in the board's unread set and its TTL has not expired; once
     the id leaves the unread set (the agent marked it read) or the TTL
-    expires, it is presented again. State-file errors never suppress."""
+    expires, it is presented again. State-file errors never suppress.
+
+    Bound: active() and record() take the flock separately, so two
+    truly concurrent one-shot digests can both present the same ids.
+    Sequential wakes are covered, which is the observed case."""
 
     def __init__(self, path, ttl_seconds):
         self._path = path
@@ -358,8 +363,11 @@ class Inflight:
 def inflight_state_path(entry):
     if entry.get("digest_inflight_state"):
         return entry["digest_inflight_state"]
+    # digest_self is owner-controlled config, but keep it to a plain
+    # filename component so a stray slash cannot escape the directory.
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", str(entry["digest_self"]))
     return os.path.join(os.path.expanduser("~/.config/no-carrier"),
-                        "inflight-%s.json" % entry["digest_self"])
+                        "inflight-%s.json" % slug)
 
 
 def inflight_for_entry(entry):
@@ -916,7 +924,8 @@ def load_config(path=None):
         if "{session_id}" in entry["delivery_cmd"] and not entry.get("session_id"):
             raise SystemExit("receivers config entry %r delivery_cmd uses {session_id} but session_id is not set" % name)
         ttl = entry.get("digest_inflight_ttl_seconds")
-        if ttl is not None and (not isinstance(ttl, (int, float)) or isinstance(ttl, bool) or ttl <= 0):
+        if ttl is not None and (not isinstance(ttl, (int, float)) or isinstance(ttl, bool)
+                                or not math.isfinite(ttl) or ttl <= 0):
             raise SystemExit("receivers config entry %r field digest_inflight_ttl_seconds must be a positive number"
                              % name)
         if entry.get("digest_inflight_disable") is not None and not isinstance(entry["digest_inflight_disable"], bool):
