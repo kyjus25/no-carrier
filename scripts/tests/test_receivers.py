@@ -420,11 +420,11 @@ class ReceiverGlueTests(EnvTestCase):
         server_cls.return_value.serve_forever.assert_called_once_with()
         return server_cls.call_args.args[0]
 
-    def test_main_defaults_to_loopback_host(self):
+    def test_main_defaults_to_all_interfaces(self):
         os.environ["RECEIVER_CONFIG"] = self.write_config({"muse": self.entry()})
         os.environ.pop("HOST", None)
         os.environ.pop("PORT", None)
-        self.assertEqual(("127.0.0.1", 28080), self.main_bind_address())
+        self.assertEqual(("0.0.0.0", 28080), self.main_bind_address())
 
     def test_main_honors_host_env(self):
         os.environ["RECEIVER_CONFIG"] = self.write_config({"muse": self.entry()})
