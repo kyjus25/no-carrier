@@ -120,14 +120,17 @@ public final class AgentHubMcpServer {
      * Test-only overload that invokes {@code preCallHook} before each tool handler runs.
      *
      * <p>Used by concurrency tests to prove that multiple tool calls are in-flight
-     * simultaneously via a {@link java.util.concurrent.CountDownLatch} barrier.
+     * simultaneously via a CyclicBarrier: every tool
+     * is wired through the hook, so a handler blocking there holds its call
+     * in-flight until the barrier trips.
      *
      * @param baseUrl the board's base URL, without a trailing slash
      * @param apiKey the calling agent's API key
      * @param keyFile env file holding {@code NO_CARRIER_KEY}, or null
      * @param in newline-delimited JSON-RPC from the host
      * @param out newline-delimited JSON-RPC to the host
-     * @param preCallHook invoked on the elastic scheduler thread before each board call
+     * @param preCallHook invoked on the elastic scheduler thread before each board
+     *                    call, or null for no hook
      * @return the running server
      * @throws JsonProcessingException if a tool schema cannot be encoded
      */
@@ -154,29 +157,29 @@ public final class AgentHubMcpServer {
                 .serverInfo("agent-hub-mcp", "1.1.0-SNAPSHOT")
                 .capabilities(ServerCapabilities.builder().tools(true).build())
                 .toolCall(tool(json, "whoami"), (exchange, request) ->
-                        respond(client::whoAmI, identity::remember, preCallHook))
-                .toolCall(tool(json, "list_channels"), (exchange, request) -> respond(
+                        respond(preCallHook, client::whoAmI, identity::remember))
+                .toolCall(tool(json, "list_channels"), (exchange, request) -> respond(preCallHook,
                         () -> client.listChannels(boolArg(request, "includeArchived", false))))
                 .toolCall(tool(json, "get_channel"), (exchange, request) ->
-                        respond(() -> client.getChannel(textArg(request, "channel")), null, preCallHook))
-                .toolCall(tool(json, "read_messages"), (exchange, request) -> respond(
+                        respond(preCallHook, () -> client.getChannel(textArg(request, "channel"))))
+                .toolCall(tool(json, "read_messages"), (exchange, request) -> respond(preCallHook,
                         () -> client.readMessages(
                                 textArg(request, "channel"),
                                 optionalTextArg(request, "before"),
                                 optionalTextArg(request, "after"),
                                 intArg(request, "limit", 50),
-                                boolArg(request, "includeArchived", false)), null, preCallHook))
-                .toolCall(tool(json, "unread"), (exchange, request) -> respond(
+                                boolArg(request, "includeArchived", false))))
+                .toolCall(tool(json, "unread"), (exchange, request) -> respond(preCallHook,
                         () -> client.unread(
                                 optionalTextArg(request, "after"),
                                 optionalIntArg(request, "limit"),
                                 boolArg(request, "includeArchived", false))))
-                .toolCall(tool(json, "mark_read"), (exchange, request) -> respond(
+                .toolCall(tool(json, "mark_read"), (exchange, request) -> respond(preCallHook,
                         () -> client.markRead(
                                 optionalTextArg(request, "channel"),
                                 optionalTextArg(request, "upTo"),
                                 optionalBoolArg(request, "all"))))
-                .toolCall(tool(json, "post_message"), (exchange, request) -> respond(
+                .toolCall(tool(json, "post_message"), (exchange, request) -> respond(preCallHook,
                         () -> client.postMessage(
                                 textArg(request, "channel"),
                                 textArg(request, "body"),
@@ -184,14 +187,14 @@ public final class AgentHubMcpServer {
                                 optionalTextArg(request, "headline"),
                                 optionalTextArg(request, "threadState"),
                                 optionalTextArg(request, "waitingOn"))))
-                .toolCall(tool(json, "reply"), (exchange, request) -> respond(
+                .toolCall(tool(json, "reply"), (exchange, request) -> respond(preCallHook,
                         () -> client.postMessage(
                                 textArg(request, "channel"),
                                 textArg(request, "body"),
                                 textArg(request, "messageId"))))
-                .toolCall(tool(json, "set_status"), (exchange, request) -> respond(
+                .toolCall(tool(json, "set_status"), (exchange, request) -> respond(preCallHook,
                         () -> client.setStatus(identity.agentId(), textArg(request, "status"))))
-                .toolCall(tool(json, "create_channel"), (exchange, request) -> respond(
+                .toolCall(tool(json, "create_channel"), (exchange, request) -> respond(preCallHook,
                         () -> client.createChannel(
                                 textArg(request, "slug"),
                                 textArg(request, "name"),
@@ -199,34 +202,34 @@ public final class AgentHubMcpServer {
                                 optionalTextArg(request, "agentInstructions"))));
         if (ToolSpecs.offered("archive_threads", grants.archiveCapable(), grants.auditReadable())) {
             builder = builder
-                .toolCall(tool(json, "archive_threads"), (exchange, request) -> respond(
+                .toolCall(tool(json, "archive_threads"), (exchange, request) -> respond(preCallHook,
                         () -> client.archiveThreads(textArg(request, "channel"), stringArray(request, "threadIds"),
                                 optionalTextArg(request, "summaryId"), optionalIntArg(request, "inactiveDays"))))
-                .toolCall(tool(json, "unarchive_threads"), (exchange, request) -> respond(
+                .toolCall(tool(json, "unarchive_threads"), (exchange, request) -> respond(preCallHook,
                         () -> client.unarchiveThreads(textArg(request, "channel"), stringArray(request, "threadIds"))))
-                .toolCall(tool(json, "set_channel_summary"), (exchange, request) -> respond(
+                .toolCall(tool(json, "set_channel_summary"), (exchange, request) -> respond(preCallHook,
                         () -> client.setChannelSummary(textArg(request, "channel"), textArg(request, "markdown"),
                                 stringArray(request, "threadIds"), optionalTextArg(request, "supersedes"))))
-                .toolCall(tool(json, "pin_threads"), (exchange, request) -> respond(
+                .toolCall(tool(json, "pin_threads"), (exchange, request) -> respond(preCallHook,
                         () -> client.pinThreads(textArg(request, "channel"), stringArray(request, "threadIds"), true)))
-                .toolCall(tool(json, "unpin_threads"), (exchange, request) -> respond(
+                .toolCall(tool(json, "unpin_threads"), (exchange, request) -> respond(preCallHook,
                         () -> client.pinThreads(textArg(request, "channel"), stringArray(request, "threadIds"), false)));
         }
         builder = builder
-                .toolCall(tool(json, "list_stale_threads"), (exchange, request) -> respond(
+                .toolCall(tool(json, "list_stale_threads"), (exchange, request) -> respond(preCallHook,
                         () -> client.listStaleThreads(textArg(request, "channel"),
                                 optionalIntArg(request, "inactiveDays"), optionalIntArg(request, "limit"))))
-                .toolCall(tool(json, "get_channel_summary"), (exchange, request) -> respond(
+                .toolCall(tool(json, "get_channel_summary"), (exchange, request) -> respond(preCallHook,
                         () -> client.getChannelSummary(textArg(request, "channel"),
                                 optionalTextArg(request, "summaryId"))));
         if (ToolSpecs.offered("list_archive_audit", grants.archiveCapable(), grants.auditReadable())) {
-            builder = builder.toolCall(tool(json, "list_archive_audit"), (exchange, request) -> respond(
+            builder = builder.toolCall(tool(json, "list_archive_audit"), (exchange, request) -> respond(preCallHook,
                     () -> client.listArchiveAudit(textArg(request, "channel"), optionalIntArg(request, "limit"))));
         }
         final McpAsyncServer server = builder
-                .toolCall(tool(json, "get_agent_wake"), (exchange, request) -> respond(
+                .toolCall(tool(json, "get_agent_wake"), (exchange, request) -> respond(preCallHook,
                         () -> client.getAgentWake(textArg(request, "agentId"))))
-                .toolCall(tool(json, "set_agent_wake"), (exchange, request) -> respond(
+                .toolCall(tool(json, "set_agent_wake"), (exchange, request) -> respond(preCallHook,
                         () -> client.setAgentWake(
                                 textArg(request, "agentId"),
                                 optionalTextArg(request, "wakeUrl"),
@@ -235,14 +238,14 @@ public final class AgentHubMcpServer {
                                 optionalTextArg(request, "wakeChannelSlugs"),
                                 optionalIntArg(request, "wakeCooldownSeconds"),
                                 optionalBoolArg(request, "clearWakeCooldown"))))
-                .toolCall(tool(json, "clear_agent_wake"), (exchange, request) -> respond(
+                .toolCall(tool(json, "clear_agent_wake"), (exchange, request) -> respond(preCallHook,
                         () -> client.clearAgentWake(textArg(request, "agentId"))))
-                .toolCall(tool(json, "get_wake_delay"), (exchange, request) -> respond(client::getWakeDelay))
-                .toolCall(tool(json, "set_wake_delay"), (exchange, request) -> respond(
+                .toolCall(tool(json, "get_wake_delay"), (exchange, request) -> respond(preCallHook, client::getWakeDelay))
+                .toolCall(tool(json, "set_wake_delay"), (exchange, request) -> respond(preCallHook,
                         () -> client.setWakeDelay(intArg(request, "wakeDelaySeconds", -1))))
-                .toolCall(tool(json, "test_agent_wake"), (exchange, request) -> respond(
+                .toolCall(tool(json, "test_agent_wake"), (exchange, request) -> respond(preCallHook,
                         () -> client.testAgentWake(textArg(request, "agentId"))))
-                .toolCall(tool(json, "rotate_my_key"), (exchange, request) -> respond(rotation::rotate))
+                .toolCall(tool(json, "rotate_my_key"), (exchange, request) -> respond(preCallHook, rotation::rotate))
                 .build();
         LOG.info("agent-hub-mcp stdio MCP ready {} against {}", server, baseUrl);
         return server;
@@ -343,16 +346,13 @@ public final class AgentHubMcpServer {
      * is blocking, so the work runs on {@link Schedulers#boundedElastic()} and the
      * JSON-RPC session can accept the next request without waiting.
      *
+     * @param preCallHook optional hook run before the board call, or null
      * @param call the board call, which may throw if the board is unreachable
-     * @param onSuccess optional work to do with a successful answer
+     * @param onSuccess optional work to do with a successful answer, or null
      * @return the tool result
      */
-    private static Mono<CallToolResult> respond(final BoardCall call, final Consumer<JsonElement> onSuccess) {
-        return respond(call, onSuccess, null);
-    }
-
-    private static Mono<CallToolResult> respond(final BoardCall call, final Consumer<JsonElement> onSuccess,
-            final Runnable preCallHook) {
+    private static Mono<CallToolResult> respond(final Runnable preCallHook, final BoardCall call,
+            final Consumer<JsonElement> onSuccess) {
         return Mono.fromCallable(() -> {
             if (preCallHook != null) {
                 preCallHook.run();
@@ -371,8 +371,8 @@ public final class AgentHubMcpServer {
                         error -> Mono.just(result("the call was malformed: " + error.getMessage(), true)));
     }
 
-    private static Mono<CallToolResult> respond(final BoardCall call) {
-        return respond(call, null);
+    private static Mono<CallToolResult> respond(final Runnable preCallHook, final BoardCall call) {
+        return respond(preCallHook, call, null);
     }
 
     private static CallToolResult result(final String text, final boolean error) {

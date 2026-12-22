@@ -7,24 +7,30 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
+import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.gson.JsonObject;
@@ -56,6 +62,8 @@ class AgentHubMcpStdioTest {
 
     private McpAsyncServer mcp;
 
+    private Session session;
+
     private String adminKey;
 
     private String baseUrl;
@@ -71,6 +79,12 @@ class AgentHubMcpStdioTest {
 
     @AfterEach
     void stop() {
+        if (session != null) {
+            closeQuietly(session.clientWrites());
+            closeQuietly(session.serverWrites());
+            closeQuietly(session.serverReads());
+            closeQuietly(session.clientReads());
+        }
         if (mcp != null) {
             mcp.close();
         }
@@ -83,6 +97,8 @@ class AgentHubMcpStdioTest {
     @Timeout(60)
     void concurrentToolCallsEachGetAResponse() {
         createChannel("general");
+        raw("POST", "/api/v1/channels/general/messages",
+                "{\"body\":\"stdio-concurrency-marker\"}");
         final var key = createAgent("stdio-tester");
 
         // Barrier: all three tool handlers must be in-flight simultaneously.
@@ -90,8 +106,9 @@ class AgentHubMcpStdioTest {
         // serialized dispatch times out instead of passing vacuously.
         final var barrier = new CyclicBarrier(3);
         final var barrierFailure = new AtomicReference<Exception>();
+        final var arrivals = new AtomicInteger();
 
-        final var session = session();
+        session = session();
         final var clientWrites = session.clientWrites();
         final var serverWrites = session.serverWrites();
         final var serverReads = session.serverReads();
@@ -101,13 +118,14 @@ class AgentHubMcpStdioTest {
         // tool handler and blocks there until all three handlers are in-flight.
         final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, null,
                 serverReads, serverWrites, () -> {
+                    arrivals.incrementAndGet();
                     try {
                         barrier.await(15, TimeUnit.SECONDS);
                     } catch (final InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         barrierFailure.compareAndSet(null, ex);
                     } catch (final BrokenBarrierException
-                            | java.util.concurrent.TimeoutException ex) {
+                            | TimeoutException ex) {
                         barrierFailure.compareAndSet(null, ex);
                     }
                 })).execute();
@@ -124,6 +142,7 @@ class AgentHubMcpStdioTest {
         assertTrue(initialized.has("result"), initialized::toString);
 
         write(clientWrites, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        awaitInitialized(clientWrites, reader);
 
         // Write all three tool calls back-to-back so they arrive on stdin together.
         write(clientWrites, toolCall(2, "whoami", "{}"));
@@ -134,7 +153,7 @@ class AgentHubMcpStdioTest {
         final Map<Integer, JsonObject> responses = new ConcurrentHashMap<>();
         final Set<Integer> ids = new HashSet<>();
         while (ids.size() < 3) {
-            final var message = parse(read(reader));
+            final var message = parse(read(reader, arrivals, barrier, barrierFailure));
             assertFalse(message.has("error"), message::toString);
             if (message.has("id") && !message.get("id").isJsonNull()) {
                 final int id = message.get("id").getAsInt();
@@ -156,14 +175,19 @@ class AgentHubMcpStdioTest {
                 () -> "whoami payload mismatch: " + responses.get(2));
         assertTrue(responses.get(3).toString().contains("general"),
                 () -> "get_channel payload mismatch: " + responses.get(3));
+        assertTrue(responses.get(4).toString().contains("stdio-concurrency-marker"),
+                () -> "read_messages payload mismatch: " + responses.get(4));
+        for (final int expectedId : Set.of(2, 3, 4)) {
+            final var result = responses.get(expectedId).getAsJsonObject("result");
+            assertFalse(result.has("isError") && result.get("isError").getAsBoolean(),
+                    () -> "tool error for id " + expectedId + ": " + responses.get(expectedId));
+        }
 
         // Overlap proof: every handler reached the barrier while the others
         // were still blocked there. Any timeout/broken barrier means dispatch
         // serialized and the concurrency claim does not hold.
         assertNull(barrierFailure.get(),
                 () -> "tool handlers did not overlap: " + barrierFailure.get());
-        assertEquals(0, barrier.getNumberWaiting(),
-                "handlers still waiting at the barrier after all responses arrived");
     }
 
     @Test
@@ -173,7 +197,7 @@ class AgentHubMcpStdioTest {
         final var envFile = keyDir.resolve("bob.env");
         Files.writeString(envFile, "NO_CARRIER_KEY=" + key + "\n");
 
-        final var session = session();
+        session = session();
         final var clientWrites = session.clientWrites();
         final var serverWrites = session.serverWrites();
         final var serverReads = session.serverReads();
@@ -244,14 +268,21 @@ class AgentHubMcpStdioTest {
 
         final OutputStream out = new OutputStream() {
             @Override
-            public void write(final int b) {
+            public void write(final int b) throws IOException {
                 write(new byte[] {(byte) b}, 0, 1);
             }
 
             @Override
-            public void write(final byte[] b, final int off, final int len) {
-                final var copy = java.util.Arrays.copyOfRange(b, off, off + len);
+            public void write(final byte[] b, final int off, final int len) throws IOException {
+                Objects.checkFromIndexSize(off, len, b.length);
+                if (len == 0) {
+                    return;
+                }
+                final var copy = Arrays.copyOfRange(b, off, off + len);
                 synchronized (QueuePipe.this) {
+                    if (closed) {
+                        throw new IOException("pipe closed");
+                    }
                     chunks.add(copy);
                     buffered += len;
                     QueuePipe.this.notifyAll();
@@ -269,7 +300,7 @@ class AgentHubMcpStdioTest {
 
         final InputStream in = new InputStream() {
             @Override
-            public int read() throws java.io.IOException {
+            public int read() throws IOException {
                 final var one = new byte[1];
                 final int n = read(one, 0, 1);
                 return n < 0 ? -1 : one[0] & 0xFF;
@@ -277,7 +308,11 @@ class AgentHubMcpStdioTest {
 
             @Override
             public int read(final byte[] b, final int off, final int len)
-                    throws java.io.IOException {
+                    throws IOException {
+                Objects.checkFromIndexSize(off, len, b.length);
+                if (len == 0) {
+                    return 0;
+                }
                 synchronized (QueuePipe.this) {
                     while (current == null) {
                         if (!chunks.isEmpty()) {
@@ -290,7 +325,7 @@ class AgentHubMcpStdioTest {
                                 QueuePipe.this.wait();
                             } catch (final InterruptedException ex) {
                                 Thread.currentThread().interrupt();
-                                throw new java.io.InterruptedIOException();
+                                throw new InterruptedIOException();
                             }
                         }
                     }
@@ -311,7 +346,73 @@ class AgentHubMcpStdioTest {
                     return buffered;
                 }
             }
+
+            @Override
+            public void close() {
+                synchronized (QueuePipe.this) {
+                    closed = true;
+                    QueuePipe.this.notifyAll();
+                }
+            }
         };
+    }
+
+    /**
+     * The SDK dispatches inbound messages concurrently, so tool calls written
+     * immediately after the initialized notification can race its processing
+     * and stall on a fast host. A tools/list round trip that returns a result
+     * proves the session is initialized before the concurrent calls go out.
+     */
+    private static void awaitInitialized(final OutputStream clientWrites,
+            final BufferedReader reader) {
+        for (int attempt = 0; attempt < 50; attempt++) {
+            write(clientWrites, "{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"tools/list\"}");
+            final var message = parse(read(reader));
+            if (message.has("result")) {
+                return;
+            }
+        }
+        throw new AssertionError("session never became initialized");
+    }
+
+    private static String read(final BufferedReader reader,
+            final AtomicInteger arrivals,
+            final CyclicBarrier barrier,
+            final AtomicReference<Exception> barrierFailure) {
+        final var line = new AtomicReference<String>();
+        final var failure = new AtomicReference<Throwable>();
+        final var readerThread = new Thread(() -> {
+            try {
+                line.set(read(reader));
+            } catch (final Throwable ex) {
+                failure.set(ex);
+            }
+        });
+        readerThread.setDaemon(true);
+        readerThread.start();
+        try {
+            readerThread.join(20_000);
+        } catch (final InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted waiting for stdio response", ex);
+        }
+        if (readerThread.isAlive()) {
+            throw new AssertionError("no stdio response within 20s; hook arrivals="
+                    + arrivals.get() + " barrierWaiting=" + barrier.getNumberWaiting()
+                    + " barrierFailure=" + barrierFailure.get());
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("stdio read failed: " + failure.get(), failure.get());
+        }
+        return line.get();
+    }
+
+    private static void closeQuietly(final AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (final Exception ignored) {
+            // Teardown only; the session is over either way.
+        }
     }
 
     private static void write(final OutputStream out, final String json) {
