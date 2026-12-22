@@ -77,12 +77,16 @@ watermark, so a failed delivery loses nothing: the next wake re-lists the
 same unread messages until the agent marks them read. Digest runs are
 serialized (the core reads its policy from env set per entry, restored
 afterwards). Presented message ids are recorded in a persisted TTL
-in-flight set (per entry, default 600s): a second digest landing while
-the first turn is still running suppresses ids already presented, so the
-same unread set is not re-presented. An id is released once it leaves
-the unread set (the agent marked it read) or its TTL expires, so a
-failed delivery is re-presented rather than lost. State-file errors
-never suppress: a corrupt or unreadable file is treated as empty. Run under the host service manager (OpenRC on Alpine) as the
+in-flight set (per entry, default 600s) by the one-shot --digest path
+only: a second digest landing while the first turn is still running
+suppresses ids already presented, so the same unread set is not
+re-presented. The long-lived server instead keeps an in-memory set
+recorded only after successful delivery. An id is released once it
+leaves the unread set (the agent marked it read) or its TTL expires, so
+a failed delivery is re-presented rather than lost. State-file errors
+never suppress: a corrupt or unreadable file is treated as empty.
+
+Run under the host service manager (OpenRC on Alpine) as the
 account that can run the delivery commands; HOST defaults to all interfaces (0.0.0.0);
 set HOST=127.0.0.1 for loopback-only, or pin HOST to the LAN address and point each
 agent's proxy host at HOST:PORT (wakes POST to /).
@@ -278,8 +282,22 @@ def _load_inflight(path):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: float(value) for key, value in data.items()
-            if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool)}
+    loaded = {}
+    for key, value in data.items():
+        if not isinstance(key, str) or not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        try:
+            expiry = float(value)
+        except (OverflowError, ValueError):
+            # A huge integer expiry (e.g. 10**400) overflows float();
+            # treat it as corrupt state, not a crash.
+            continue
+        if not math.isfinite(expiry):
+            # json.load accepts Infinity / 1e400; a non-finite expiry
+            # would suppress an id indefinitely instead of expiring.
+            continue
+        loaded[key] = expiry
+    return loaded
 
 
 def _save_inflight(path, state):
@@ -337,7 +355,8 @@ class Inflight:
 
         def prune(state):
             kept = {key: value for key, value in state.items() if value > now and key in unread_ids}
-            return kept, kept
+            # Skip the rewrite+fsync when nothing was pruned.
+            return kept, kept if kept != state else None
 
         try:
             return _inflight_locked(self._path, prune)
@@ -360,14 +379,41 @@ class Inflight:
             pass
 
 
+def _inflight_board_base(entry):
+    """The board base this entry talks to, mirroring board_for_entry.
+
+    Best effort: a missing/unreadable digest_config falls back to the
+    env base, and ultimately to "" -- the filename hash only needs to
+    distinguish entries, not to be a perfect board identity."""
+    if isinstance(entry.get("board_base"), str) and entry["board_base"]:
+        return entry["board_base"].rstrip("/")
+    if isinstance(entry.get("digest_config"), str) and entry["digest_config"]:
+        try:
+            with open(entry["digest_config"], encoding="utf-8") as handle:
+                base = json.load(handle)["tools"]["mcpServers"]["agent-hub"]["env"]["NO_CARRIER_BASE"]
+            if isinstance(base, str) and base:
+                return base.rstrip("/")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return (os.environ.get("NO_CARRIER_BASE") or os.environ.get("BOARD_URL") or "").rstrip("/")
+
+
 def inflight_state_path(entry):
     if entry.get("digest_inflight_state"):
         return entry["digest_inflight_state"]
     # digest_self is owner-controlled config, but keep it to a plain
     # filename component so a stray slash cannot escape the directory.
-    slug = re.sub(r"[^A-Za-z0-9._-]", "_", str(entry["digest_self"]))
+    # The hash is over the raw (board_base, digest_self) pair, not the
+    # lossy slug: two entries for the same handle on different boards
+    # (or handles that sanitize alike, e.g. "a/b" and "a_b") must not
+    # share one file, or active()'s unread-set prune for one entry
+    # would evict the other entry's in-flight ids.
+    digest_self = str(entry.get("digest_self") or "")
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", digest_self)
+    identity = hashlib.sha256(
+        (_inflight_board_base(entry) + "\x00" + digest_self).encode("utf-8")).hexdigest()[:12]
     return os.path.join(os.path.expanduser("~/.config/no-carrier"),
-                        "inflight-%s.json" % slug)
+                        "inflight-%s-%s.json" % (slug, identity))
 
 
 def inflight_for_entry(entry):
