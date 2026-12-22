@@ -21,19 +21,20 @@ guided_mode=auto
 
 usage() {
   cat <<'EOF'
-Usage: install-receiver.sh [--add nanobot|muse|confucius|--edit NAME|--remove NAME|--list] [--dest DIR] [--config PATH] [--guided|--no-guided]
-       install-receiver.sh [--nanobot|--muse|--confucius|--both] [--dest DIR] [--config PATH]
+Usage: install-receiver.sh [--add nanobot|muse|confucius|opencode|--edit NAME|--remove NAME|--list] [--dest DIR] [--config PATH] [--guided|--no-guided]
+       install-receiver.sh [--nanobot|--muse|--confucius|--opencode|--both] [--dest DIR] [--config PATH]
 
 Manage the receivers table in --config (default
 ~/.config/no-carrier/receivers.json, or $RECEIVER_CONFIG) and install the
 single shared receiver (no-carrier-receiver.py, mode 700) into --dest (default
 ~/.local/bin, or $INSTALL_DEST):
   (no flags)              interactive table: add/edit/remove receivers
-  --add KIND              add a receiver of kind nanobot, muse, or confucius
-                          (confucius = a muse entry for the Confucius app:
-                          wakes route by secret, prompt from the wake
-                          payload, own musegadget session id)
-  --nanobot/--muse/--confucius/--both shorthand for --add
+  --add KIND              add a receiver of kind nanobot, muse, confucius, or
+                          opencode (confucius = a muse entry for the Confucius
+                          app: wakes route by secret, prompt from the wake
+                          payload, own musegadget session id; opencode =
+                          OpenCode harness preset via opencode run)
+  --nanobot/--muse/--confucius/--opencode/--both shorthand for --add
   --edit NAME             edit the named receiver entry (guided prompts
                           prefilled with its current values; Enter keeps
                           a value, and a failed board fetch aborts the
@@ -42,8 +43,8 @@ single shared receiver (no-carrier-receiver.py, mode 700) into --dest (default
   --list                  print the receivers table only
 The receiver bin is installed/updated automatically when an agent is added
 and removed automatically when no agents remain; the HTTP server runs only
-while a muse entry exists, whatever else (nanobot digest entries) shares
-the same bin.
+while a muse or harness entry exists, whatever else (nanobot digest entries)
+shares the same bin.
 With no flags on a terminal, each added entry is filled in via guided
 prompts (board base URL and API key first — the agent name/id is derived
 from GET /agents/me, so a wrong key bails out naming its actual owner —
@@ -59,17 +60,18 @@ while [ $# -gt 0 ]; do
     --nanobot) actions+=("add:nanobot"); actions_given=1; saw_nonlist=1 ;;
     --muse) actions+=("add:muse"); actions_given=1; saw_nonlist=1 ;;
     --confucius) actions+=("add:confucius"); actions_given=1; saw_nonlist=1 ;;
+    --opencode) actions+=("add:opencode"); actions_given=1; saw_nonlist=1 ;;
     --both|--all) actions+=("add:nanobot" "add:muse"); actions_given=1; saw_nonlist=1 ;;
     --add)
       shift
       case "${1:-}" in
-        nanobot|muse|confucius) actions+=("add:$1"); actions_given=1; saw_nonlist=1 ;;
-        *) echo "--add needs nanobot, muse, or confucius" >&2; exit 2 ;;
+        nanobot|muse|confucius|opencode) actions+=("add:$1"); actions_given=1; saw_nonlist=1 ;;
+        *) echo "--add needs nanobot, muse, confucius, or opencode" >&2; exit 2 ;;
       esac ;;
     --add=*)
       case "${1#--add=}" in
-        nanobot|muse|confucius) actions+=("add:${1#--add=}"); actions_given=1; saw_nonlist=1 ;;
-        *) echo "--add needs nanobot, muse, or confucius" >&2; exit 2 ;;
+        nanobot|muse|confucius|opencode) actions+=("add:${1#--add=}"); actions_given=1; saw_nonlist=1 ;;
+        *) echo "--add needs nanobot, muse, confucius, or opencode" >&2; exit 2 ;;
       esac ;;
     --remove)
       shift
@@ -123,8 +125,8 @@ ensure_receiver_running() {
   #                        a differing host-local one is left alone)
   #   HTTP server running  iff a muse entry exists
   local bin="$dest_dir/no-carrier-receiver.py" start_script="$dest_dir/run-receiver.sh" has_muse has_nanobot has_any bin_changed=0 quoted_config plist python_bin esc_bin esc_config esc_python esc_home
-  has_muse=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(any(e.get("kind")=="muse" or "musegadget" in e.get("delivery_cmd","") for e in d.get("receivers",{}).values()))' "$config_path" 2>/dev/null || printf 'False')
-  has_nanobot=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(any(e.get("kind")=="nanobot" or "wake-launch" in e.get("delivery_cmd","") for e in d.get("receivers",{}).values()))' "$config_path" 2>/dev/null || printf 'False')
+  has_muse=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(any(e.get("kind") in ("muse","opencode") or bool(e.get("harness")) or "musegadget" in (e.get("delivery_cmd") or "") for e in d.get("receivers",{}).values()))' "$config_path" 2>/dev/null || printf 'False')
+  has_nanobot=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(any(e.get("kind")=="nanobot" or "wake-launch" in (e.get("delivery_cmd") or "") for e in d.get("receivers",{}).values()))' "$config_path" 2>/dev/null || printf 'False')
   has_any=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(bool(d.get("receivers")))' "$config_path" 2>/dev/null || printf 'False')
   if [ "$has_nanobot" = True ]; then
     mkdir -p "$dest_dir"
@@ -274,6 +276,7 @@ except Exception:
 PATH = sys.argv[1]
 ACTIONS = sys.argv[2:]
 GUIDED = os.environ.get("INSTALLER_GUIDED") == "1"
+HARNESS_KINDS = ("opencode",)
 BIN_PATH = os.path.join(os.environ.get("RECEIVER_DEST_DIR") or os.path.expanduser("~/.local/bin"), "no-carrier-receiver.py")
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
 C_BOLD = "\033[1m" if USE_COLOR else ""
@@ -338,7 +341,9 @@ def save(cfg):
 def kind_of(entry):
     if entry.get("kind"):
         return entry["kind"]
-    delivery = entry.get("delivery_cmd", "")
+    if entry.get("harness"):
+        return entry["harness"]
+    delivery = entry.get("delivery_cmd") or ""
     if "musegadget" in delivery:
         return "muse"
     return "nanobot" if "wake-launch" in delivery else "-"
@@ -391,15 +396,20 @@ def print_table(cfg):
             print(row_line(row))
         print("%s%s%s" % (C_DIM, border, C_RESET))
     counts = {"muse": 0, "nanobot": 0}
+    for hk in HARNESS_KINDS:
+        counts[hk] = 0
     for e in rec.values():
         k = kind_of(e)
         if k in counts:
             counts[k] += 1
     port = os.environ.get("PORT") or "28080"
-    render(("KIND", "CONFIGURED"), [
+    summary_rows = [
         ("muse", ("Yes (HTTP serving :%s)" % port) if counts["muse"] else "no"),
         ("nanobot", "Yes (digest configured)" if counts["nanobot"] else "no"),
-    ])
+    ]
+    for hk in HARNESS_KINDS:
+        summary_rows.append((hk, ("Yes (HTTP serving :%s)" % port) if counts[hk] else "no"))
+    render(("KIND", "CONFIGURED"), summary_rows)
     rows = []
     for name in sorted(rec):
         e = rec[name]
@@ -412,19 +422,20 @@ def print_table(cfg):
         rows = [("(no receivers configured)", "", "", "")]
     render(("NAME", "KIND", "APP", "BASE"), rows)
 
-def read_line(prompt, secret=False):
+def read_line(prompt, secret=False, initial=""):
     """Read one line with explicit backspace handling on a TTY.
 
     Raw char-by-char reads make DEL/BS, Ctrl-U, and Ctrl-C behave the
     same regardless of the tty erase char or leftover mode from the
     action menu. Piped input uses readline."""
     if not sys.stdin.isatty() or termios is None:
-        return input(prompt)
+        value = input(prompt + initial)
+        return initial if value == "" else value
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    sys.stdout.write(prompt)
+    sys.stdout.write(prompt + ("" if secret else initial))
     sys.stdout.flush()
-    buf = bytearray()
+    buf = bytearray(initial.encode("utf-8", "surrogateescape"))
     try:
         tty.setraw(fd)
         while True:
@@ -504,7 +515,36 @@ def ask_secret(prompt, suggestion=None, required=True):
             return ""
         print("a value is required", file=sys.stderr)
 
+def ask_harness_model(kind, current=""):
+    """Model prompt for a harness entry: blank means the harness CLI's
+    own default model. Editing prefills the saved model as editable
+    text, so Enter keeps it and blanking it clears it back to the
+    default. Returns the model name, or "" for the default."""
+    label = "Model for %s (blank = harness default): " % kind
+    if USE_COLOR:
+        label = "%s%s%s" % (C_BOLD, label, C_RESET)
+    try:
+        value = read_line(label, initial=current or "")
+    except EOFError:
+        print("input ended early; stopping", file=sys.stderr)
+        sys.exit(1)
+    value = value.strip()
+    return "" if value in ("-", "none") else value
+
+def apply_harness_model(entry, model):
+    """Write harness_model only when non-blank; blank clears any saved
+    model so the harness default applies."""
+    if model:
+        entry["harness_model"] = model
+    else:
+        entry.pop("harness_model", None)
+    return entry
+
+
 def default_delivery(kind):
+    if kind in HARNESS_KINDS:
+        # Built-in harness preset supplies delivery argv; blank uses preset.
+        return ""
     if kind == "confucius":
         # Confucius gets its own musegadget thread: {session_id} is
         # substituted from the entry's session_id (a fresh UUID per
@@ -694,7 +734,11 @@ def collect(kind, existing, edit_name=None, edit_entry=None):
     while secret in {e.get("wake_secret") for e in existing.values()}:
         print("wake secret already used by another receiver; wakes are routed by secret, so it must be unique", file=sys.stderr)
         secret = ask_secret("Wake secret (shared with board wake settings)", None, True)
-    delivery = ask("Delivery command", current.get("delivery_cmd") or default_delivery(kind))
+    delivery_prompt = "Delivery command (blank = %s preset)" % kind if kind in HARNESS_KINDS else "Delivery command"
+    delivery = ask(delivery_prompt, current.get("delivery_cmd") or default_delivery(kind))
+    harness_model = None
+    if kind in HARNESS_KINDS and not delivery:
+        harness_model = ask_harness_model(kind, current.get("harness_model") or "")
     log = ask("Digest log path", current.get("digest_log") or os.path.expanduser("~/.local/state/%s-digest.log" % name))
     # Relevance tiers, from the board's own names (fetched with the
     # credentials just entered; nothing is assumed locally). Order:
@@ -781,6 +825,10 @@ def collect(kind, existing, edit_name=None, edit_entry=None):
                   "board_base": board_base, "digest_log": log,
                   "digest_deferred_channels": deferred_channels,
                   "digest_quiet_authors": quiet_authors})
+    if kind in HARNESS_KINDS:
+        entry["harness"] = kind
+        if harness_model is not None:
+            apply_harness_model(entry, harness_model)
     if board_key:
         entry["board_key"] = board_key
     else:
@@ -825,17 +873,27 @@ def collect_confucius(existing, edit_name=None, edit_entry=None):
 def _entry_valid(entry):
     """True when a saved entry passes the receiver's required-field
     check (non-empty strings, per app). Placeholder entries
-    (digest_self=""), which load_config rejects, are not valid. Mirrors
-    load_config's {session_id} rule: a delivery_cmd using it needs a
-    non-empty session_id."""
+    (digest_self=""), which load_config rejects, are not valid. When
+    harness is set to a known harness kind, delivery_cmd is optional.
+    Mirrors load_config's {session_id} rule: a delivery_cmd using it
+    needs a non-empty session_id."""
     if not isinstance(entry, dict):
         return False
-    fields = ("wake_secret", "delivery_cmd", "confucius_base", "confucius_token") \
-        if app_of(entry) == "confucius" else ("wake_secret", "digest_self", "delivery_cmd")
+    harness = entry.get("harness")
+    if harness is not None and harness != "" and (not isinstance(harness, str) or harness not in HARNESS_KINDS):
+        return False
+    has_harness = isinstance(harness, str) and harness in HARNESS_KINDS
+    fields = ("wake_secret", "confucius_base", "confucius_token") \
+        if app_of(entry) == "confucius" else ("wake_secret", "digest_self")
+    if not has_harness:
+        fields = fields + ("delivery_cmd",)
     if not all(isinstance(entry.get(field), str) and entry[field] for field in fields):
         return False
+    delivery_cmd = entry.get("delivery_cmd")
+    if delivery_cmd is not None and not isinstance(delivery_cmd, str):
+        return False
     session_id = entry.get("session_id")
-    return "{session_id}" not in entry["delivery_cmd"] \
+    return "{session_id}" not in (delivery_cmd or "") \
         or (isinstance(session_id, str) and bool(session_id))
 
 def placeholder(kind, existing):
@@ -859,6 +917,8 @@ def placeholder(kind, existing):
              "digest_self": "", "delivery_cmd": default_delivery(kind),
              "board_base": os.environ.get("NO_CARRIER_BASE") or os.environ.get("BOARD_URL") or "https://no-carrier.example.com",
              "digest_log": os.path.expanduser("~/.local/state/%s-digest.log" % kind)}
+    if kind in HARNESS_KINDS:
+        entry["harness"] = kind
     env_key = os.environ.get("NO_CARRIER_KEY") or os.environ.get("BOARD_TOKEN")
     if env_key:
         entry["board_key"] = env_key
@@ -907,10 +967,10 @@ def do_add(cfg, kind, strict=False):
     # the config itself still applies live via the server's reload.
     if not server_running():
         do_install_receiver()
-    if kind in ("muse", "confucius"):
-        # Adding a muse agent auto-starts the HTTP server immediately.
+    if kind in ("muse", "confucius") or kind in HARNESS_KINDS:
+        # Adding a server-mode agent auto-starts the HTTP server immediately.
         # The exit-time sync then persists it. (It stops automatically
-        # when the last muse entry is removed; there is no manual
+        # when the last server-mode entry is removed; there is no manual
         # start/stop action.)
         do_start_receiver()
     return "added %s receiver (%s)" % (name, kind)
@@ -971,7 +1031,7 @@ def do_edit(cfg, name_arg=None, strict=False):
         return "edit cancelled: guided terminal required"
     entry = rec[name]
     kind = entry.get("kind") or kind_of(entry)
-    if kind not in ("muse", "nanobot"):
+    if kind not in ("muse", "nanobot") and kind not in HARNESS_KINDS:
         kind = "nanobot"
     others = {k: v for k, v in rec.items() if k != name}
     if app_of(entry) == "confucius":
@@ -1248,8 +1308,8 @@ def do_remove(cfg, name_arg=None, strict=False):
         if confirm not in ("y", "yes"):
             return "not removed"
     del rec[name]
-    if not any(kind_of(e) == "muse" for e in rec.values()):
-        # Last muse entry gone (or none was left): the HTTP server
+    if not any(kind_of(e) == "muse" or kind_of(e) in HARNESS_KINDS or bool(e.get("harness")) for e in rec.values()):
+        # Last server-mode entry gone (or none was left): the HTTP server
         # stops now, not just at exit.
         stop_server()
     if not rec:
@@ -1268,7 +1328,8 @@ def do_remove(cfg, name_arg=None, strict=False):
 def available_options(cfg):
     receivers = cfg.get("receivers", {})
     options = [("add-nanobot", "Add a nanobot receiver"), ("add-muse", "Add a muse receiver"),
-               ("add-confucius", "Add a Confucius receiver")]
+               ("add-confucius", "Add a Confucius receiver"),
+               ("add-opencode", "Add an OpenCode receiver")]
     if receivers:
         options.append(("edit", "Edit an agent entry"))
         options.append(("remove", "Remove an agent entry"))
@@ -1280,12 +1341,13 @@ def choose_action(cfg):
     options = available_options(cfg)
     if not sys.stdin.isatty() or termios is None:
         try:
-            raw = input("Action [add nanobot, add muse, add confucius, edit, remove, done]: ")
+            raw = input("Action [add nanobot, add muse, add confucius, add opencode, edit, remove, done]: ")
         except EOFError:
             return "done"
         aliases = {"add nanobot": "add-nanobot", "nanobot": "add-nanobot", "n": "add-nanobot",
                    "add muse": "add-muse", "muse": "add-muse", "m": "add-muse",
                    "add confucius": "add-confucius", "confucius": "add-confucius", "c": "add-confucius",
+                   "add opencode": "add-opencode", "add-opencode": "add-opencode", "opencode": "add-opencode", "o": "add-opencode",
                    "edit": "edit", "edit entry": "edit", "e": "edit",
                    "remove": "remove", "remove entry": "remove", "r": "remove",
                    "done": "done", "d": "done", "q": "done", "quit": "done", "exit": "done", "": "done"}
@@ -1298,7 +1360,7 @@ def choose_action(cfg):
             return "remove:" + text[7:].strip()
         if text.startswith("edit "):
             return "edit:" + text[5:].strip()
-        print("please enter: add nanobot, add muse, add confucius, edit, remove, or done")
+        print("please enter: add nanobot, add muse, add confucius, add opencode, edit, remove, or done")
         return None
     bold, cyan, dim, reset = C_BOLD, C_CYAN, C_DIM, C_RESET
     cursor = 0
@@ -1348,9 +1410,8 @@ def choose_action(cfg):
                 cursor = (cursor + 1) % len(options)
             elif ch == b"k":
                 cursor = (cursor - 1) % len(options)
-            elif ch in (b"1", b"2", b"3", b"4", b"5", b"6"):
-                if int(ch) <= len(options):
-                    return options[int(ch) - 1][0]
+            elif ch.isdigit() and 1 <= int(ch) <= len(options):
+                return options[int(ch) - 1][0]
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\r\n")
@@ -1380,6 +1441,8 @@ def main():
                 do_add(cfg, "muse")
             elif action == "add-confucius":
                 do_add(cfg, "confucius")
+            elif action == "add-opencode":
+                do_add(cfg, "opencode")
             elif action == "edit" or action.startswith("edit:"):
                 do_edit(cfg, action[5:] if action.startswith("edit:") else None)
             elif action == "remove" or action.startswith("remove:"):

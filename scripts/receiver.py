@@ -14,9 +14,13 @@ default ~/.config/no-carrier/receivers.json, mode 600 on the host):
       "confucius_base": "...",            (required for confucius entries)
       "confucius_token": "...",           (required for confucius entries; agent API token)
       "session_id": "...",                (optional; substituted for {session_id}
-                               in delivery_cmd, so each app can land in its
-                               own musegadget thread)
-      "delivery_cmd": "... {text}",       (required)
+                               in delivery_cmd, or passed to a harness preset's
+                               session flag to continue an existing session)
+      "delivery_cmd": "... {text}",       (required unless "harness" is set;
+                               overrides the harness preset when both are set)
+      "harness": "opencode",              (optional; built-in CLI delivery preset)
+      "harness_model": "...",             (optional; model flag value for the harness preset)
+      "harness_cwd": "...",               (optional; working directory for the delivery subprocess)
       "digest_log": "...",                (optional)
       "digest_deferred_channels": ["..."], (optional; channels held out of the
                                immediate digest except mentions/thread replies)
@@ -64,13 +68,18 @@ board's wake settings, no model) -> deliver the digest, stay silent if
 nothing relevant, or deliver the fallback text on digest error. A board
 test ping (explicitly test-marked body) is the exception: it always
 delivers (digest if any, else a test confirmation).
-Delivery is the entry's delivery_cmd: an argv template (shlex-split,
-{text} replaced by the nudge text, which is also fed on stdin).
+Delivery is the entry's delivery_cmd (an argv template: shlex-split,
+{session_id} and {text} substituted; text is also fed on stdin), or a
+built-in harness preset when delivery_cmd is omitted (with optional
+harness_model, session_id, and harness_cwd).
 Examples, deployment config only:
-  Muse:    docker exec musegadget musegadget send-user-msg --session-id 046bc2f9-8b21-43c2-a848-0dd26af56594 {text}
-             (the same session UUID for every muse entry, so all nudges
-             land in one shared side chat, never the main chat)
-  Nanobot: /path/to/nanobot-wake-launch {text}
+  Muse:     docker exec musegadget musegadget send-user-msg --session-id 046bc2f9-8b21-43c2-a848-0dd26af56594 {text}
+              (the same session UUID for every muse entry, so all nudges
+              land in one shared side chat, never the main chat)
+  Nanobot:  /path/to/nanobot-wake-launch {text}
+  OpenCode: harness="opencode" ->
+              opencode run [--model <harness_model>] [--session <session_id>] <text>
+              (with optional harness_cwd as subprocess working directory)
 
 The board owns unread state (/api/v1/agents/me/unread); there is no local
 watermark, so a failed delivery loses nothing: the next wake re-lists the
@@ -123,6 +132,17 @@ REQUIRED_FIELDS = ("wake_secret", "digest_self", "delivery_cmd")
 REQUIRED_FIELDS_BY_APP = {
     "no-carrier": REQUIRED_FIELDS,
     "confucius": ("wake_secret", "delivery_cmd", "confucius_base", "confucius_token"),
+}
+# Built-in CLI delivery presets for coding-agent harnesses. Flags were
+# verified against the installed CLI --help on 2026-12-22.
+# For opencode, session_id is an existing OpenCode session ID passed via
+# --session to continue that session across wakes (omitted = fresh session).
+HARNESS_PRESETS = {
+    "opencode": {
+        "argv": ["opencode", "run"],
+        "session_flag": "--session",
+        "model_flag": "--model",
+    },
 }
 # Confucius sends its wake secret in X-Confucius-Secret and as a Bearer
 # token; the board sends X-Agent-Hub-Wake-Key. An explicit wake_header
@@ -738,24 +758,50 @@ def decide_nudge(returncode, text, fallback):
     return fallback
 
 
+def delivery_argv(entry, text):
+    """Build the argv list for delivering `text`, or None if unconfigured/malformed.
+
+    An explicit delivery_cmd template always wins (shlex-split with
+    {session_id} and {text} substitution). Otherwise, if entry["harness"]
+    matches a HARNESS_PRESETS entry, construct argv from the preset with
+    optional model/session flags and text passed as single argv tokens
+    (never shell-joined).
+    """
+    template = entry.get("delivery_cmd") or ""
+    if isinstance(template, str) and template.strip():
+        try:
+            session_id = entry.get("session_id") or ""
+            argv = [token.replace("{session_id}", session_id).replace("{text}", text)
+                    for token in shlex.split(template)]
+        except ValueError:
+            return None
+        return argv or None
+    harness = entry.get("harness")
+    preset = HARNESS_PRESETS.get(harness) if isinstance(harness, str) else None
+    if not preset:
+        return None
+    argv = list(preset["argv"])
+    harness_model = entry.get("harness_model")
+    if isinstance(harness_model, str) and harness_model and preset.get("model_flag"):
+        argv.extend([preset["model_flag"], harness_model])
+    session_id = entry.get("session_id")
+    if isinstance(session_id, str) and session_id and preset.get("session_flag"):
+        argv.extend([preset["session_flag"], session_id])
+    if text.startswith("-"):
+        argv.append("--")  # dash-leading prompt must not parse as a CLI flag
+    argv.append(text)
+    return argv
+
+
 def send_nudge(entry, text):
-    """Deliver via the entry's delivery_cmd (argv template; text on stdin too)."""
-    template = entry.get("delivery_cmd", "")
-    if not template:
-        logging.warning("delivery_cmd is not set for entry; cannot deliver nudge")
-        return False
-    try:
-        session_id = entry.get("session_id") or ""
-        argv = [token.replace("{session_id}", session_id).replace("{text}", text)
-                for token in shlex.split(template)]
-    except ValueError:
-        logging.warning("delivery_cmd is malformed; cannot deliver nudge")
-        return False
+    """Deliver via delivery_argv (delivery_cmd template or harness preset; text on stdin too)."""
+    argv = delivery_argv(entry, text)
     if not argv:
-        logging.warning("delivery_cmd is empty; cannot deliver nudge")
+        logging.warning("no valid delivery_cmd or harness preset for entry; cannot deliver nudge")
         return False
     try:
         proc = subprocess.run(argv, input=text, capture_output=True, text=True,
+                              cwd=entry.get("harness_cwd") or None,
                               timeout=_seconds("SEND_TIMEOUT_SECONDS", 30))
         logging.info("nudge rc=%s stdout=%r stderr=%r", proc.returncode,
                      (proc.stdout or "").strip()[-300:], (proc.stderr or "").strip()[-300:])
@@ -958,16 +1004,24 @@ def load_config(path=None):
         if app not in APPS:
             raise SystemExit("receivers config entry %r has unknown app %r (want one of %s)"
                              % (name, app, ", ".join(APPS)))
-        for field in REQUIRED_FIELDS_BY_APP[app]:
-            if not isinstance(entry.get(field), str) or not entry[field]:
-                raise SystemExit("receivers config entry %r is missing required field %s" % (name, field))
         for field in ("board_base", "board_key", "digest_config", "digest_log",
                       "fallback_message", "wake_header", "app", "session_id",
                       "confucius_base", "confucius_token", "digest_self",
-                      "digest_inflight_state"):
+                      "digest_inflight_state", "delivery_cmd", "harness",
+                      "harness_model", "harness_cwd"):
             if entry.get(field) is not None and not isinstance(entry[field], str):
                 raise SystemExit("receivers config entry %r field %s must be a string" % (name, field))
-        if "{session_id}" in entry["delivery_cmd"] and not entry.get("session_id"):
+        harness = entry.get("harness")
+        if harness and harness not in HARNESS_PRESETS:
+            raise SystemExit("receivers config entry %r has unknown harness %r (want one of %s)"
+                             % (name, harness, ", ".join(sorted(HARNESS_PRESETS))))
+        for field in REQUIRED_FIELDS_BY_APP[app]:
+            if field == "delivery_cmd" and harness:
+                continue
+            if not isinstance(entry.get(field), str) or not entry[field]:
+                raise SystemExit("receivers config entry %r is missing required field %s" % (name, field))
+        delivery_cmd = entry.get("delivery_cmd") or ""
+        if "{session_id}" in delivery_cmd and not entry.get("session_id"):
             raise SystemExit("receivers config entry %r delivery_cmd uses {session_id} but session_id is not set" % name)
         ttl = entry.get("digest_inflight_ttl_seconds")
         if ttl is not None and (not isinstance(ttl, (int, float)) or isinstance(ttl, bool)
