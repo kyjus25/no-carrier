@@ -16,11 +16,13 @@ default ~/.config/no-carrier/receivers.json, mode 600 on the host):
       "session_id": "...",                (optional; substituted for {session_id}
                                in delivery_cmd, or passed via the harness
                                preset's session flag, e.g. --resume for
-                               claude-code, --session for opencode)
+                               claude-code, --session for opencode,
+                               --conversation for agy)
       "delivery_cmd": "... {text}",       (required unless "harness" is set;
                                when both are set, delivery_cmd wins)
       "harness": "claude-code",           (optional; built-in CLI harness
-                               delivery preset: "claude-code" or "opencode")
+                               delivery preset: "claude-code", "opencode",
+                               or "agy")
       "harness_model": "...",             (optional; passed via the harness
                                preset's model flag, e.g. --model)
       "harness_cwd": "/path/to/dir",      (optional; working directory passed
@@ -89,6 +91,8 @@ Examples, deployment config only:
                  it for harness entries, e.g. SEND_TIMEOUT_SECONDS=600)
   OpenCode:    harness="opencode" expands to:
                  opencode run [--model <harness_model>] [--session <session_id>] <text>
+  AGY:         harness="agy" expands to:
+                 agy --print [--model <harness_model>] [--conversation <session_id>] <text>
 
 The board owns unread state (/api/v1/agents/me/unread); there is no local
 watermark, so a failed delivery loses nothing: the next wake re-lists the
@@ -153,6 +157,9 @@ REQUIRED_FIELDS_BY_APP = {
 #   opencode:    `opencode run [--model <model>] [--session <session_id>] <prompt>`
 #                where session_id is an existing OpenCode session ID to
 #                continue across wakes (omitted = fresh session).
+#   agy:         `agy --print [--model <model>] [--conversation <session_id>] <prompt>`
+#                where session_id resumes a previous AGY conversation by ID
+#                (omitted = fresh conversation).
 HARNESS_PRESETS = {
     "opencode": {
         "argv": ["opencode", "run"],
@@ -163,6 +170,11 @@ HARNESS_PRESETS = {
         "argv": ["claude", "-p"],
         "session_flag": "--resume",
         "flag_style": "equals",
+        "model_flag": "--model",
+    },
+    "agy": {
+        "argv": ["agy", "--print"],
+        "session_flag": "--conversation",
         "model_flag": "--model",
     },
 }
