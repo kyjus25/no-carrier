@@ -238,7 +238,9 @@ class OpenCodeInstallerTests(unittest.TestCase):
         result = self.ns["do_add"](cfg, "opencode", strict=False)
         self.assertEqual("added opencode receiver (opencode)", result)
         self.assertEqual("opencode", cfg["receivers"]["opencode"]["harness"])
-        self.assertEqual("", cfg["receivers"]["opencode"]["delivery_cmd"])
+        # Harness entries omit delivery_cmd entirely (preset supplies argv),
+        # matching the claude-code harness installer behavior.
+        self.assertNotIn("delivery_cmd", cfg["receivers"]["opencode"])
         self.assertEqual([True], self.started)
         option_ids = [opt[0] for opt in self.ns["available_options"](cfg)]
         self.assertIn("add-opencode", option_ids)
