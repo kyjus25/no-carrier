@@ -77,8 +77,8 @@ watermark, so a failed delivery loses nothing: the next wake re-lists the
 same unread messages until the agent marks them read. Digest runs are
 serialized (the core reads its policy from env set per entry, restored
 afterwards). Run under the host service manager (OpenRC on Alpine) as the
-account that can run the delivery commands; HOST defaults to loopback,
-so bind HOST to the LAN address for LAN/proxy use and point each
+account that can run the delivery commands; HOST defaults to all interfaces (0.0.0.0);
+set HOST=127.0.0.1 for loopback-only, or pin HOST to the LAN address and point each
 agent's proxy host at HOST:PORT (wakes POST to /).
 
 Endpoints: GET /health; POST /, routed by matching wake secret;
@@ -1045,7 +1045,7 @@ def main():
     if "--digest" in sys.argv[1:]:
         return digest_once(sys.argv[1:])
     entries = load_config()
-    host = os.environ.get("HOST", "127.0.0.1")
+    host = os.environ.get("HOST", "0.0.0.0")
     try:
         port = int(os.environ.get("PORT") or 28080)
     except ValueError:
