@@ -502,6 +502,169 @@ class ReceiverGlueTests(EnvTestCase):
                 with self.assertRaises(receiver.DigestError):
                     receiver.digest_for_board(FakeBoard(me=me))
 
+    def test_inflight_suppresses_until_read_or_ttl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            self.assertEqual({}, store.active({"m1"}, now=1000.0))
+            store.record(["m1"], now=1000.0)
+            self.assertEqual({"m1": 1600.0}, store.active({"m1"}, now=1001.0))
+            # Still unread but TTL expired: presented again.
+            self.assertEqual({}, store.active({"m1"}, now=1600.0))
+            store.record(["m1"], now=2000.0)
+            # Left the unread set (marked read): pruned, not suppressing.
+            self.assertEqual({}, store.active(set(), now=2001.0))
+            self.assertEqual({}, store.active({"m1"}, now=2001.0))
+
+    def test_inflight_fails_open_on_bad_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "inflight.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            store = receiver.Inflight(path, ttl_seconds=600)
+            self.assertEqual({}, store.active({"m1"}))
+            # An unwritable state path must never raise out of record().
+            blocker = os.path.join(tmp, "blocker")
+            with open(blocker, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            receiver.Inflight(os.path.join(blocker, "inflight.json"), 600).record(["m1"])
+
+    def test_inflight_load_rejects_nonfinite_huge_and_invalid_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "inflight.json")
+            # Infinity / 1e400 parse as non-finite floats and a huge int
+            # overflows float(); all must be dropped, not suppress forever
+            # or crash active(). Only the finite, unexpired entry survives.
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write('{"inf": Infinity, "big": 1e400, "huge": %s, '
+                             '"str": "9999999999", "bool": true, "null": null, '
+                             '"ok": 9999999999}' % (10 ** 400))
+            store = receiver.Inflight(path, ttl_seconds=600)
+            self.assertEqual({"ok": 9999999999.0},
+                             store.active({"inf", "big", "huge", "str", "bool", "null", "ok"}, now=1000.0))
+            # Non-dict JSON is corrupt state, not a crash.
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("[1, 2, 3]")
+            self.assertEqual({}, store.active({"m1"}, now=1000.0))
+
+    def test_inflight_active_fails_open_when_unwritable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = os.path.join(tmp, "blocker")
+            with open(blocker, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            store = receiver.Inflight(os.path.join(blocker, "inflight.json"), 600)
+            self.assertEqual({}, store.active({"m1"}))
+
+    def test_inflight_active_skips_rewrite_when_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            store.record(["m1"], now=1000.0)
+            with mock.patch.object(receiver, "_save_inflight") as save_mock:
+                self.assertEqual({"m1": 1600.0}, store.active({"m1"}, now=1001.0))
+                save_mock.assert_not_called()
+                # Pruning (id left the unread set) still rewrites.
+                self.assertEqual({}, store.active(set(), now=1001.0))
+                save_mock.assert_called_once()
+
+    def test_digest_for_board_mixed_unread_keeps_suppressed_and_records_new(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            store.record(["m1"])
+            board = FakeBoard(payload={"channels": [{
+                "slug": "general", "hasMore": False,
+                "messages": [
+                    message("m1", "2026-12-09T17:00:00Z", body="@muse first"),
+                    message("m2", "2026-12-09T17:01:00Z", body="@muse second"),
+                ],
+            }]})
+            text, stats = receiver.digest_for_board(board, inflight=store)
+            self.assertNotIn("msg m1", text)
+            self.assertIn("msg m2", text)
+            self.assertEqual(["m2"], stats["shown_ids"])
+            # m1 was not lost by the prune, and m2 is now recorded too.
+            active = store.active({"m1", "m2"})
+            self.assertEqual({"m1", "m2"}, set(active))
+
+    def test_digest_for_board_inflight_suppresses_second_wake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inflight = receiver.Inflight(os.path.join(tmp, "inflight.json"), ttl_seconds=600)
+            board = FakeBoard(payload={"channels": [{
+                "slug": "general", "hasMore": False,
+                "messages": [message("m1", "2026-12-09T17:00:00Z", body="@muse hi")],
+            }]})
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertIn("msg m1", text)
+            self.assertEqual(["m1"], stats["shown_ids"])
+            # Second wake before mark_read: same unread set, suppressed.
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertEqual("", text)
+            self.assertEqual(0, stats["relevant"])
+            # m1 marked read, a new message arrives: only the new one shows.
+            board.payload = {"channels": [{
+                "slug": "general", "hasMore": False,
+                "messages": [message("m2", "2026-12-09T17:05:00Z", body="@muse again")],
+            }]}
+            text, stats = receiver.digest_for_board(board, inflight=inflight)
+            self.assertIn("msg m2", text)
+            self.assertNotIn("msg m1", text)
+
+    def test_inflight_for_entry_defaults_and_disable(self):
+        self.assertIsNone(receiver.inflight_for_entry(self.entry(digest_inflight_disable=True)))
+        store = receiver.inflight_for_entry(self.entry())
+        self.assertEqual(receiver.INFLIGHT_TTL_SECONDS, store._ttl)
+        # Default filename is board-scoped: inflight-<slug>-<hash>.json.
+        base = os.path.basename(store._path)
+        self.assertTrue(base.startswith("inflight-muse-"), base)
+        self.assertTrue(base.endswith(".json"), base)
+        self.assertEqual(12, len(base[len("inflight-muse-"):-len(".json")]), base)
+        custom = receiver.inflight_for_entry(self.entry(digest_inflight_state="/tmp/x.json",
+                                                        digest_inflight_ttl_seconds=60))
+        self.assertEqual("/tmp/x.json", custom._path)
+        self.assertEqual(60, custom._ttl)
+
+    def test_inflight_state_path_sanitizes_digest_self(self):
+        path = receiver.inflight_state_path(self.entry(digest_self="../evil/x y"))
+        # Slashes are sanitized, so the state file stays in the config dir.
+        self.assertEqual(os.path.expanduser("~/.config/no-carrier"), os.path.dirname(path))
+        self.assertTrue(os.path.basename(path).startswith("inflight-.._evil_x_y-"), path)
+        self.assertTrue(os.path.basename(path).endswith(".json"), path)
+
+    def test_inflight_state_path_distinguishes_boards_and_handles(self):
+        # Same handle on different boards must not share a state file:
+        # active()'s unread-set prune would evict the other entry's ids.
+        one = receiver.inflight_state_path(self.entry(board_base="http://one.test"))
+        two = receiver.inflight_state_path(self.entry(board_base="http://two.test"))
+        self.assertNotEqual(one, two)
+        # Stable for the same entry, and a trailing slash is the same board.
+        self.assertEqual(one, receiver.inflight_state_path(self.entry(board_base="http://one.test/")))
+        # Handles that sanitize alike ("a/b" vs "a_b") still differ: the
+        # hash is over the raw digest_self, not the lossy slug.
+        self.assertNotEqual(
+            receiver.inflight_state_path(self.entry(digest_self="a/b")),
+            receiver.inflight_state_path(self.entry(digest_self="a_b")))
+        # An explicit digest_inflight_state always wins, unchanged.
+        self.assertEqual("/tmp/explicit.json",
+                         receiver.inflight_state_path(self.entry(digest_inflight_state="/tmp/explicit.json")))
+
+    def test_load_config_validates_inflight_fields(self):
+        for field, bad in (("digest_inflight_ttl_seconds", 0),
+                           ("digest_inflight_ttl_seconds", -1),
+                           ("digest_inflight_ttl_seconds", float("inf")),
+                           ("digest_inflight_ttl_seconds", float("nan")),
+                           ("digest_inflight_ttl_seconds", "600"),
+                           ("digest_inflight_ttl_seconds", True),
+                           ("digest_inflight_disable", "yes"),
+                           ("digest_inflight_state", 42)):
+            with self.subTest(field=field, bad=bad):
+                entry = self.entry()
+                entry[field] = bad
+                with self.assertRaises(SystemExit):
+                    receiver.load_config(self.write_config({"muse": entry}))
+        entries = receiver.load_config(self.write_config({
+            "muse": self.entry(digest_inflight_ttl_seconds=300,
+                               digest_inflight_state="/tmp/inflight.json",
+                               digest_inflight_disable=False)}))
+        self.assertEqual(300, entries["muse"]["digest_inflight_ttl_seconds"])
+
     def test_handle_wake_delivers_digest_fallback_and_silence(self):
         entry = self.entry(digest_log="")
         with mock.patch.object(receiver, "run_digest", return_value=("digest text", {"relevant": 1})), \
@@ -512,6 +675,18 @@ class ReceiverGlueTests(EnvTestCase):
                 mock.patch.object(receiver, "send_nudge") as send_mock:
             receiver.handle_wake("127.0.0.1", "muse", entry)
             self.assertEqual(receiver.DEFAULT_FALLBACK, send_mock.call_args.args[1])
+
+    def test_handle_wake_records_inflight_only_after_successful_delivery(self):
+        entry = self.entry(digest_log="")
+        stats = {"shown_ids": ["m1"], "self_id": "agent-1"}
+        with mock.patch.object(receiver, "run_digest", return_value=("digest text", stats)), \
+                mock.patch.object(receiver, "send_nudge", return_value=False):
+            receiver.handle_wake("127.0.0.1", "muse", entry)
+        self.assertEqual({}, receiver._inflight)
+        with mock.patch.object(receiver, "run_digest", return_value=("digest text", stats)), \
+                mock.patch.object(receiver, "send_nudge", return_value=True):
+            receiver.handle_wake("127.0.0.1", "muse", entry)
+        self.assertIn(("agent-1", "m1"), receiver._inflight)
 
     def test_handle_wake_unexpected_error_delivers_fallback(self):
         # A malformed board payload used to raise KeyError/TypeError
@@ -588,6 +763,28 @@ class ReceiverGlueTests(EnvTestCase):
                 rc = receiver.digest_once(["--digest", "--entry", "muse"])
         self.assertEqual(0, rc)
         self.assertEqual("", out.getvalue())
+
+    def test_digest_once_wires_inflight_for_entry(self):
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as tmp:
+            state = os.path.join(tmp, "inflight.json")
+            path = self.write_config({"muse": self.entry(
+                digest_log="", digest_inflight_state=state)})
+            os.environ["RECEIVER_CONFIG"] = path
+            with mock.patch.object(receiver, "run_digest", return_value=("text", {"relevant": 1})) as run_mock:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(0, receiver.digest_once(["--digest", "--entry", "muse"]))
+            inflight = run_mock.call_args.args[1]
+            self.assertIsInstance(inflight, receiver.Inflight)
+            self.assertEqual(state, inflight._path)
+            # Disabled entries pass None, so no persisted suppression.
+            path = self.write_config({"muse": self.entry(
+                digest_log="", digest_inflight_disable=True)})
+            os.environ["RECEIVER_CONFIG"] = path
+            with mock.patch.object(receiver, "run_digest", return_value=("text", {"relevant": 1})) as run_mock:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(0, receiver.digest_once(["--digest", "--entry", "muse"]))
+            self.assertIsNone(run_mock.call_args.args[1])
 
     def test_digest_once_errors_fail_closed(self):
         path = self.write_config({"muse": self.entry()})
