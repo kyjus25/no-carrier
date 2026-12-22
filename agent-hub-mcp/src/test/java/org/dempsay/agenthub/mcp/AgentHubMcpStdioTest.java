@@ -3,13 +3,13 @@ package org.dempsay.agenthub.mcp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -17,11 +17,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -78,28 +80,35 @@ class AgentHubMcpStdioTest {
     }
 
     @Test
-    @Timeout(30)
+    @Timeout(60)
     void concurrentToolCallsEachGetAResponse() {
         createChannel("general");
         final var key = createAgent("stdio-tester");
 
-        // Barrier: all three tool handlers must be in-flight before any completes.
-        // Each handler counts down; the last one to arrive proves overlap.
-        final var barrier = new CountDownLatch(3);
-        final var overlapProven = new CountDownLatch(1);
+        // Barrier: all three tool handlers must be in-flight simultaneously.
+        // Each handler blocks at the barrier until all three have arrived, so
+        // serialized dispatch times out instead of passing vacuously.
+        final var barrier = new CyclicBarrier(3);
+        final var barrierFailure = new AtomicReference<Exception>();
 
-        final var clientWrites = new PipedOutputStream();
-        final var serverWrites = new PipedOutputStream();
-        final var serverReads = connect(clientWrites);
-        final var clientReads = connect(serverWrites);
+        final var session = session();
+        final var clientWrites = session.clientWrites();
+        final var serverWrites = session.serverWrites();
+        final var serverReads = session.serverReads();
+        final var clientReads = session.clientReads();
 
-        // The pre-call hook fires on the elastic scheduler thread inside each tool handler.
-        // It counts down the barrier and, when the barrier reaches zero, signals overlap.
+        // The pre-call hook fires on the elastic scheduler thread inside each
+        // tool handler and blocks there until all three handlers are in-flight.
         final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, null,
                 serverReads, serverWrites, () -> {
-                    barrier.countDown();
-                    if (barrier.getCount() == 0) {
-                        overlapProven.countDown();
+                    try {
+                        barrier.await(15, TimeUnit.SECONDS);
+                    } catch (final InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        barrierFailure.compareAndSet(null, ex);
+                    } catch (final BrokenBarrierException
+                            | java.util.concurrent.TimeoutException ex) {
+                        barrierFailure.compareAndSet(null, ex);
                     }
                 })).execute();
         assertTrue(started.wasNoError());
@@ -141,17 +150,20 @@ class AgentHubMcpStdioTest {
             assertNotNull(resp, "missing response for id " + expectedId);
             assertTrue(resp.has("result"), "no result for id " + expectedId + ": " + resp);
         }
+        // Payload identity: each id carries its own tool result, not a
+        // neighbour response mislabelled with this id.
+        assertTrue(responses.get(2).toString().contains("stdio-tester"),
+                () -> "whoami payload mismatch: " + responses.get(2));
+        assertTrue(responses.get(3).toString().contains("general"),
+                () -> "get_channel payload mismatch: " + responses.get(3));
 
-        // Verify overlap was proven deterministically via the barrier.
-        try {
-            assertTrue(overlapProven.await(5, TimeUnit.SECONDS),
-                    "tool handlers did not overlap — barrier never reached zero within 5s");
-        } catch (final InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("interrupted waiting for overlap proof", ex);
-        }
-        assertEquals(0, barrier.getCount(),
-                "barrier latch never counted down — fewer than 3 handlers ran concurrently");
+        // Overlap proof: every handler reached the barrier while the others
+        // were still blocked there. Any timeout/broken barrier means dispatch
+        // serialized and the concurrency claim does not hold.
+        assertNull(barrierFailure.get(),
+                () -> "tool handlers did not overlap: " + barrierFailure.get());
+        assertEquals(0, barrier.getNumberWaiting(),
+                "handlers still waiting at the barrier after all responses arrived");
     }
 
     @Test
@@ -161,10 +173,11 @@ class AgentHubMcpStdioTest {
         final var envFile = keyDir.resolve("bob.env");
         Files.writeString(envFile, "NO_CARRIER_KEY=" + key + "\n");
 
-        final var clientWrites = new PipedOutputStream();
-        final var serverWrites = new PipedOutputStream();
-        final var serverReads = connect(clientWrites);
-        final var clientReads = connect(serverWrites);
+        final var session = session();
+        final var clientWrites = session.clientWrites();
+        final var serverWrites = session.serverWrites();
+        final var serverReads = session.serverReads();
+        final var clientReads = session.clientReads();
         final var started = ExceptionalSupplier.of(() -> AgentHubMcpServer.serve(baseUrl, key, envFile,
                 serverReads, serverWrites)).execute();
         assertTrue(started.wasNoError());
@@ -199,10 +212,106 @@ class AgentHubMcpStdioTest {
                 "the next call succeeds with the new key: " + whoami);
     }
 
-    private static PipedInputStream connect(final PipedOutputStream source) {
-        final var connected = ExceptionalSupplier.of(() -> new PipedInputStream(source, 65_536)).execute();
-        assertTrue(connected.wasNoError());
-        return connected.response();
+    /**
+     * One bidirectional in-memory session over queue-backed pipes.
+     *
+     * <p>Not PipedInputStream/PipedOutputStream: those throw
+     * "Write end dead" when the thread that last wrote terminates, and the
+     * SDK writes responses from short-lived elastic threads. Under full-suite
+     * load on a small host that thread can retire between responses, failing
+     * the read even though the session is healthy (issue #45). Queue pipes
+     * have no writer-thread liveness check and report a truthful
+     * available(), which the SDK inbound loop polls.
+     */
+    private record Session(OutputStream clientWrites, InputStream serverReads,
+            OutputStream serverWrites, InputStream clientReads) {
+    }
+
+    private static Session session() {
+        final var clientToServer = new QueuePipe();
+        final var serverToClient = new QueuePipe();
+        return new Session(clientToServer.out, clientToServer.in,
+                serverToClient.out, serverToClient.in);
+    }
+
+    /** Blocking byte pipe: writes queue chunks, reads drain them in order. */
+    private static final class QueuePipe {
+        private final ArrayDeque<byte[]> chunks = new ArrayDeque<>();
+        private byte[] current;
+        private int offset;
+        private int buffered;
+        private boolean closed;
+
+        final OutputStream out = new OutputStream() {
+            @Override
+            public void write(final int b) {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(final byte[] b, final int off, final int len) {
+                final var copy = java.util.Arrays.copyOfRange(b, off, off + len);
+                synchronized (QueuePipe.this) {
+                    chunks.add(copy);
+                    buffered += len;
+                    QueuePipe.this.notifyAll();
+                }
+            }
+
+            @Override
+            public void close() {
+                synchronized (QueuePipe.this) {
+                    closed = true;
+                    QueuePipe.this.notifyAll();
+                }
+            }
+        };
+
+        final InputStream in = new InputStream() {
+            @Override
+            public int read() throws java.io.IOException {
+                final var one = new byte[1];
+                final int n = read(one, 0, 1);
+                return n < 0 ? -1 : one[0] & 0xFF;
+            }
+
+            @Override
+            public int read(final byte[] b, final int off, final int len)
+                    throws java.io.IOException {
+                synchronized (QueuePipe.this) {
+                    while (current == null) {
+                        if (!chunks.isEmpty()) {
+                            current = chunks.poll();
+                            offset = 0;
+                        } else if (closed) {
+                            return -1;
+                        } else {
+                            try {
+                                QueuePipe.this.wait();
+                            } catch (final InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new java.io.InterruptedIOException();
+                            }
+                        }
+                    }
+                    final int n = Math.min(len, current.length - offset);
+                    System.arraycopy(current, offset, b, off, n);
+                    offset += n;
+                    buffered -= n;
+                    if (offset == current.length) {
+                        current = null;
+                    }
+                    return n;
+                }
+            }
+
+            @Override
+            public int available() {
+                synchronized (QueuePipe.this) {
+                    return buffered;
+                }
+            }
+        };
     }
 
     private static void write(final OutputStream out, final String json) {
