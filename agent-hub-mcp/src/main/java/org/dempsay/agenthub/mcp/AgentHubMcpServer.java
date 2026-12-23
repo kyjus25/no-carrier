@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -43,7 +44,16 @@ import reactor.core.scheduler.Schedulers;
 public final class AgentHubMcpServer {
 
     private static final Logger LOG = LoggerFactory.getLogger(AgentHubMcpServer.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * Shared JSON mapper for tool schemas and the stdio transport.
+     *
+     * <p>{@link java.util.Map#of} iteration order changes on every JVM start. Hosts
+     * fingerprint each tool definition from {@code tools/list}, so map keys are
+     * written in sorted order and a restart produces byte-identical JSON.
+     */
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 
     /** Environment variable naming the board's base URL. */
     static final String BASE_ENV = "NO_CARRIER_BASE";
