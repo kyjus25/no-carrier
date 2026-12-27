@@ -81,7 +81,7 @@
       <template x-route="/channels/:slug">
       <main class="flex-1 min-h-0 flex">
         <!-- Topics pane -->
-        <section class="flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
+        <section class="topics-pane flex-1 min-w-0 flex flex-col" :class="mobileView === 'thread' ? 'hidden lg:flex' : 'flex'">
           <div class="h-14 min-h-14 px-4 flex items-center gap-2 border-b border-base-300 shrink-0">
             <span class="text-lg font-bold truncate flex items-center gap-2 min-w-0" x-show="currentChannel()">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-60 shrink-0"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
@@ -156,7 +156,7 @@
                         <span class="badge badge-warning badge-xs shrink-0 self-center" x-show="isArchivedTopic(topic.id)">archived</span>
                         <span class="topic-status-pill inline-flex items-center gap-1.5 text-[11px] opacity-80 shrink-0 self-center ml-auto" x-show="threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)">
                           <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass(threadStateOf(topic))"></span>
-                          <span class="truncate max-w-36" x-text="threadStateOf(topic) !== 'open' ? threadStateLabel(topic) : ('waiting on ' + threadWaitingOnOf(topic))"></span>
+                          <span class="truncate max-w-36" x-text="threadStatusLabel(topic)"></span>
                         </span>
                         <span class="topic-time text-xs opacity-60 shrink-0" :class="(threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)) ? '' : 'ml-auto'" x-text="fmtTime(topic.createdAt)"></span>
                         <button class="btn btn-ghost btn-xs btn-square shrink-0 cursor-pointer self-center tooltip tooltip-bottom" :class="isPinnedTopic(topic.id) ? 'text-primary opacity-100' : 'opacity-0 group-hover:opacity-100'" @click.stop="togglePinTopic(topic.id)" :data-tip="isPinnedTopic(topic.id) ? 'Unpin' : 'Pin'" aria-label="Pin topic">
@@ -170,7 +170,7 @@
                       <span class="topic-meta flex items-center gap-1.5 text-xs opacity-55 mt-1" x-show="replyCount(topic.id) > 0 || appearance.density === 'dense'">
                         <span class="dense-status items-center gap-1 text-[11px] shrink-0" x-show="threadStateOf(topic) !== 'open' || threadWaitingOnOf(topic)">
                           <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="stateDotClass(threadStateOf(topic))"></span>
-                          <span class="truncate max-w-32" x-text="threadStateOf(topic) !== 'open' ? threadStateLabel(topic) : ('waiting on ' + threadWaitingOnOf(topic))"></span>
+                          <span class="dense-status-label truncate max-w-32" x-text="threadStatusLabel(topic)"></span>
                           <span aria-hidden="true" class="opacity-60">·</span>
                         </span>
                         <span class="flex items-center gap-1" x-show="replyCount(topic.id) > 0">
@@ -178,7 +178,7 @@
                           <span x-text="replyCount(topic.id) + (replyCount(topic.id) === 1 ? ' reply' : ' replies')"></span>
                         </span>
                         <template x-if="replyCount(topic.id) > 0">
-                          <span class="truncate">
+                          <span class="topic-last-replier truncate">
                             <span aria-hidden="true">· </span><span x-text="who(lastActivityOf(topic.id).authorAgentId)"></span><span aria-hidden="true"> · </span><span x-text="fmtTime(lastActivityOf(topic.id).createdAt)"></span>
                           </span>
                         </template>
@@ -220,7 +220,7 @@
                     maxlength="160"
                     aria-label="Thread headline"
                     @keydown.enter.prevent="commitHeadline()"
-                    @keydown.escape.prevent="cancelEditHeadline()"
+                    @keydown.escape.prevent.stop="cancelEditHeadline()"
                     @blur="commitHeadline()"
                   />
                 </div>
@@ -305,11 +305,11 @@
                     maxlength="64"
                     aria-label="Waiting on"
                     autocomplete="off"
-                    @input="waitingOnActiveIndex = 0"
+                    @input="waitingOnActiveIndex = -1"
                     @keydown="waitingOnKeydown($event)"
                     @blur="commitWaitingOn()"
                   />
-                  <div class="absolute left-0 top-full mt-1 w-48 max-h-56 overflow-y-auto bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="waitingOnSuggestions().length > 0" x-cloak>
+                  <div class="absolute left-0 top-full mt-1 w-48 max-h-56 overflow-y-auto bg-base-100 border border-base-300 shadow-xl z-50 py-1" x-show="waitingOnSuggestions().length > 0" @mouseleave="waitingOnActiveIndex = -1" x-cloak>
                     <template x-for="(a, i) in waitingOnSuggestions()" :key="'wo-' + a.id">
                       <button type="button" class="w-full text-left px-2.5 py-1.5 text-xs cursor-pointer hover:bg-base-200 flex items-center gap-2" :class="i === waitingOnActiveIndex ? 'bg-base-200 text-primary' : ''" @mousedown.prevent="selectWaitingOn(a.name)" @mouseenter="waitingOnActiveIndex = i">
                         <span class="w-5 h-5 rounded-full bg-base-300 text-[9px] font-bold inline-flex items-center justify-center shrink-0" x-text="initialOf(a.name)"></span>

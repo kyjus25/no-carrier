@@ -190,25 +190,39 @@
   .nc-dense .dense-status { display: inline-flex; }
   .nc-dense .topic-time { display: none; }
   .nc-dense .topic-status-pill { display: none; }
+  /* Container context on the topics pane so dense rows adapt to narrow mobile and split-pane widths. */
+  .topics-pane { container-type: inline-size; }
   /* Fixed byline column so every row's body preview starts at the same x. */
   .nc-dense .topic-main {
     display: grid; grid-template-columns: 10.25rem minmax(0, 1fr) auto;
     align-items: center; column-gap: 0.5rem; width: 100%;
   }
-  .nc-dense .topic-byline { align-items: center; min-width: 0; gap: 0.375rem; }
+  .nc-dense .topic-byline { align-items: center; min-width: 0; overflow: hidden; gap: 0.375rem; }
   .nc-dense .topic-author { min-width: 0; }
   .nc-dense .topic-content {
     display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; overflow: hidden;
   }
   .nc-dense .topic-headline {
-    margin-top: 0; flex-shrink: 1; max-width: 45%;
+    margin-top: 0; flex: 0 0 auto; max-width: 45%;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .nc-dense .topic-body {
-    display: block; flex: 1 1 auto; min-width: 0; margin-top: 0;
+    display: block; flex: 1 1 0; min-width: 0; margin-top: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-line-clamp: 1;
   }
   .nc-dense .topic-meta { margin-top: 0; flex-shrink: 0; flex-wrap: nowrap; white-space: nowrap; }
+  .nc-dense .topic-last-replier { max-width: 10rem; }
+  @container (max-width: 760px) {
+    .nc-dense .topic-main { grid-template-columns: 7.5rem minmax(0, 1fr) auto; }
+    .nc-dense .skeleton-name { width: 7.5rem !important; }
+    .nc-dense .topic-last-replier { display: none; }
+    .nc-dense .dense-status-label { max-width: 6.5rem; }
+  }
+  @container (max-width: 480px) {
+    .nc-dense .topic-main { grid-template-columns: 5.5rem minmax(0, 1fr) auto; column-gap: 0.375rem; }
+    .nc-dense .skeleton-name { width: 5.5rem !important; }
+    .nc-dense .dense-status-label { max-width: 4.5rem; }
+  }
   .nc-dense .topic-row .avatar > div { width: 1.75rem; height: 1.75rem; }
   /* Loading skeletons follow the same density layout as real rows. */
   .nc-compact .skeleton-row { padding-top: 0.5rem; padding-bottom: 0.5rem; }

@@ -221,6 +221,15 @@ export const threadsMethods = {
     showSeparateWaitingOn(m) {
       return !!this.threadWaitingOnOf(m) && this.threadStateOf(m) !== "waiting";
     },
+    // Single-label summary for topic rows: keeps waitingOn visible alongside
+    // decided/done, and folds open/waiting + waitingOn into "waiting on <name>".
+    threadStatusLabel(m) {
+      const s = this.threadStateOf(m);
+      const w = this.threadWaitingOnOf(m);
+      if (!w) return s === "open" ? "" : s;
+      if (s === "open" || s === "waiting") return "waiting on " + w;
+      return s + " · waiting on " + w;
+    },
     channelSlugOf(channelId) {
       const ch = (this.channels || []).find((c) => c.id === channelId);
       return ch ? ch.slug : String(channelId || "").slice(0, 8);
@@ -266,7 +275,6 @@ export const threadsMethods = {
       }
       if (this.threadEditFor === m.id) return;
       this.threadEditFor = m.id;
-      this.threadEditState = this.threadStateOf(m);
       this.threadEditWaitingOn = this.threadWaitingOnOf(m);
       this.threadEditHeadline = (m.headline && String(m.headline)) || "";
       this.editingThreadHeadline = false;
@@ -309,7 +317,6 @@ export const threadsMethods = {
       this.showThreadStateMenu = false;
       const current = this.openThreadId ? this.records[this.openThreadId] : null;
       if (!current || state === this.threadStateOf(current)) return;
-      this.threadEditState = state;
       await this.patchThreadState({ threadState: state }, "Marked " + state + ".");
     },
     startEditHeadline() {
@@ -352,7 +359,7 @@ export const threadsMethods = {
       const m = this.openThreadId ? this.records[this.openThreadId] : null;
       if (!m || m.deleted || this.threadEditSaving) return;
       this.threadEditWaitingOn = this.threadWaitingOnOf(m);
-      this.waitingOnActiveIndex = 0;
+      this.waitingOnActiveIndex = -1;
       this.editingThreadWaitingOn = true;
       this.$nextTick(() => {
         const el = this.$refs.threadWaitingOnInput;
@@ -371,29 +378,26 @@ export const threadsMethods = {
       const list = this.waitingOnSuggestions();
       if (e.key === "ArrowDown" && list.length) {
         e.preventDefault();
-        this.waitingOnActiveIndex = (this.waitingOnActiveIndex + 1) % list.length;
+        this.waitingOnActiveIndex = this.waitingOnActiveIndex < 0 ? 0 : (this.waitingOnActiveIndex + 1) % list.length;
         return;
       }
       if (e.key === "ArrowUp" && list.length) {
         e.preventDefault();
-        this.waitingOnActiveIndex = (this.waitingOnActiveIndex + list.length - 1) % list.length;
+        this.waitingOnActiveIndex = this.waitingOnActiveIndex <= 0 ? (list.length - 1) : (this.waitingOnActiveIndex - 1);
         return;
       }
       if (e.key === "Enter") {
         e.preventDefault();
         if (this.threadEditSaving) return;
-        if (list.length && this.waitingOnActiveIndex >= 0 && this.waitingOnActiveIndex < list.length) {
-          const picked = list[this.waitingOnActiveIndex].name;
-          const typed = (this.threadEditWaitingOn || "").trim();
-          // If the user typed a free-form name that doesn't match, keep what they typed;
-          // otherwise pick the highlighted suggestion.
-          this.threadEditWaitingOn = (!typed || picked.toLowerCase().includes(typed.toLowerCase())) ? picked : typed;
+        if (this.waitingOnActiveIndex >= 0 && this.waitingOnActiveIndex < list.length) {
+          this.threadEditWaitingOn = list[this.waitingOnActiveIndex].name;
         }
         this.commitWaitingOn();
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         this.cancelEditWaitingOn();
       }
     },
@@ -405,6 +409,7 @@ export const threadsMethods = {
     cancelEditWaitingOn() {
       const m = this.openThreadId ? this.records[this.openThreadId] : null;
       this.threadEditWaitingOn = this.threadWaitingOnOf(m);
+      this.waitingOnActiveIndex = -1;
       this.editingThreadWaitingOn = false;
     },
     async commitWaitingOn() {
@@ -421,7 +426,7 @@ export const threadsMethods = {
       const latest = this.openThreadId === threadId ? this.records[threadId] : null;
       if (status === "error" && latest && !latest.deleted) {
         this.threadEditWaitingOn = draft;
-        this.waitingOnActiveIndex = 0;
+        this.waitingOnActiveIndex = -1;
         this.editingThreadWaitingOn = true;
         this.$nextTick(() => {
           const el = this.$refs.threadWaitingOnInput;
