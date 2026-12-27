@@ -197,7 +197,7 @@
     display: grid; grid-template-columns: 10.25rem minmax(0, 1fr) auto;
     align-items: center; column-gap: 0.5rem; width: 100%;
   }
-  .nc-dense .topic-byline { align-items: center; min-width: 0; overflow: hidden; gap: 0.375rem; }
+  .nc-dense .topic-byline { align-items: center; min-width: 0; overflow-x: clip; gap: 0.375rem; }
   .nc-dense .topic-author { min-width: 0; }
   .nc-dense .topic-content {
     display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; overflow: hidden;
@@ -212,17 +212,6 @@
   }
   .nc-dense .topic-meta { margin-top: 0; flex-shrink: 0; flex-wrap: nowrap; white-space: nowrap; }
   .nc-dense .topic-last-replier { max-width: 10rem; }
-  @container (max-width: 760px) {
-    .nc-dense .topic-main { grid-template-columns: 7.5rem minmax(0, 1fr) auto; }
-    .nc-dense .skeleton-name { width: 7.5rem !important; }
-    .nc-dense .topic-last-replier { display: none; }
-    .nc-dense .dense-status-label { max-width: 6.5rem; }
-  }
-  @container (max-width: 480px) {
-    .nc-dense .topic-main { grid-template-columns: 5.5rem minmax(0, 1fr) auto; column-gap: 0.375rem; }
-    .nc-dense .skeleton-name { width: 5.5rem !important; }
-    .nc-dense .dense-status-label { max-width: 4.5rem; }
-  }
   .nc-dense .topic-row .avatar > div { width: 1.75rem; height: 1.75rem; }
   /* Loading skeletons follow the same density layout as real rows. */
   .nc-compact .skeleton-row { padding-top: 0.5rem; padding-bottom: 0.5rem; }
@@ -236,3 +225,14 @@
   .nc-compact .skeleton-channels { padding-top: 0.375rem; padding-bottom: 0.375rem; }
   .nc-dense .skeleton-channels { padding-top: 0.25rem; padding-bottom: 0.25rem; }
   .nc-dense .skeleton-channel-bar { height: 1.5rem; }
+  @container (max-width: 760px) {
+    .nc-dense .topic-main { grid-template-columns: 7.5rem minmax(0, 1fr) auto; }
+    .nc-dense .skeleton-name { width: 7.5rem !important; }
+    .nc-dense .topic-last-replier { display: none; }
+    .nc-dense .dense-status-label { max-width: 6.5rem; }
+  }
+  @container (max-width: 480px) {
+    .nc-dense .topic-main { grid-template-columns: 5.5rem minmax(0, 1fr) auto; column-gap: 0.375rem; }
+    .nc-dense .skeleton-name { width: 5.5rem !important; }
+    .nc-dense .dense-status-label { max-width: 4.5rem; }
+  }
